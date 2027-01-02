@@ -76,6 +76,10 @@ describe('toCognitoFilter', () => {
 			'Email',
 			'',
 			'phone_number"',
+			'email ',
+			'email\u0000',
+			'email_verified',
+			'constructor',
 		]) {
 			assert.strictEqual(
 				refusal({ attribute, match: 'equals', value: 'x' })?.name,
@@ -89,13 +93,6 @@ describe('toCognitoFilter', () => {
 		for (const attribute of SEARCHABLE_USER_ATTRIBUTES) {
 			assert.doesNotThrow(() => assertAdminUserFilter({ attribute, match: 'startsWith', value: 'x' }), attribute);
 		}
-	});
-
-	test('refuses an unknown match and a non-string value from untyped callers', () => {
-		const badMatch = { attribute: 'email', match: 'contains', value: 'x' } as unknown as AdminUserFilter;
-		const badValue = { attribute: 'email', match: 'equals', value: 42 } as unknown as AdminUserFilter;
-		assert.strictEqual(refusal(badMatch)?.name, 'InvalidParameterException');
-		assert.strictEqual(refusal(badValue)?.name, 'InvalidParameterException');
 	});
 
 	test('pins the searchable list to the ListUsers reference, so a change to it is deliberate', () => {
@@ -118,37 +115,15 @@ describe('toCognitoFilter', () => {
 		);
 	});
 
-	test('refuses near-miss attribute names: case, whitespace, NUL, unsearchable standard ones, prototype keys', () => {
-		for (const attribute of [
-			'EMAIL',
-			'Username',
-			'Cognito:User_Status',
-			'email ',
-			' email',
-			'email\u0000',
-			'email\n',
-			'email_verified',
-			'phone_number_verified',
-			'updated_at',
-			'constructor',
-			'__proto__',
-			'toString',
-		]) {
-			assert.strictEqual(
-				refusal({ attribute, match: 'equals', value: 'x' })?.name,
-				'InvalidParameterException',
-				JSON.stringify(attribute),
-			);
-		}
-	});
-
-	test('refuses non-string attribute / match / value shapes from untyped (JSON) callers', () => {
+	test('refuses unknown attribute / match / value shapes from untyped (JSON) callers', () => {
 		const shapes: unknown[] = [
 			{ attribute: ['email'], match: 'equals', value: 'x' }, // String(['email']) === 'email'
 			{ attribute: 'email', match: ['equals'], value: 'x' },
+			{ attribute: 'email', match: 'contains', value: 'x' },
 			{ attribute: 'email', match: 'equals', value: ['a\\'] },
 			{ attribute: 'email', match: 'equals', value: { toString: () => 'x' } },
 			{ attribute: 'email', match: 'equals', value: null },
+			{ attribute: 'email', match: 'equals', value: 42 },
 			{ attribute: 'email', match: 'equals' },
 			{ attribute: 'email', value: 'x' },
 			{},

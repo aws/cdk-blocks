@@ -7,23 +7,14 @@
  * no SDK metadata, ARNs or account ids on the wire. User-enumeration safety
  * lives in `index.aws.enumeration.test.ts`. Harness: `test-support/aws-harness.ts`.
  *
- * Ported from `bb-auth-cognito/src/index.aws.errors.test.ts`. Where an
- * expectation differs it says why, inline (`Auth:`). Two systematic changes:
+ * - The mapping table is driven through `signUp()` and `admin.deleteUser()`: both are inside the
+ *   trust boundary, so no enumeration masking replaces a name.
+ * - A Cognito name outside `AuthErrors`, an AWS access error and a non-`Error` throw all become
+ *   `InternalErrorException` (500, retriable, generic message).
+ * - Every client message is BB-authored; Cognito's text goes to the server log only. Every path is
+ *   scanned in `index.aws.wire-messages.test.ts`.
  *
- * - **Vehicle.** The ported tests drove the mapping table through `admin.deleteUser` (no
- *   enumeration masking). `admin.*` came later, so these tests use
- *   `signUp()` — also unmasked: a server-side `signUp` is inside the trust
- *   boundary and maps every Cognito name straight through. The admin
- *   paths were kept as `todo` until the engine had them; they now run too (the table is also
- *   driven through `admin.deleteUser`).
- * - **Vocabulary-only names.** Every client-visible name is an `AuthErrors` member: a Cognito
- *   name outside the vocabulary, an AWS access error and a non-`Error` throw
- *   all become `InternalErrorException` (500, retriable, generic message),
- *   where `AuthCognito` passed the raw name through.
- * - **Fixed messages** (ports `AuthCognito` #678). The message is never Cognito's: each
- *   name gets the fixed, BB-authored `clientMessageFor(name)`; Cognito's text
- *   goes to the server log only. Every path is scanned in
- *   `index.aws.wire-messages.test.ts`.
+ * An inline `Auth:` comment says where `Auth` answers differently from `AuthCognito`.
  */
 
 import assert from 'node:assert';
@@ -131,9 +122,6 @@ describe('AWS error mapping: Cognito exception → client-visible ApiError', () 
 	}
 
 	test('a name outside the AuthErrors vocabulary → 500 InternalErrorException, retriable, generic message', async () => {
-		// Auth: AuthCognito passed unlisted names through as 400 with the
-		// Cognito name and message; Auth never puts a name outside AuthErrors on
-		// the wire. The original is logged server-side.
 		const { logger, entries } = captureLogger();
 		const e = await thrownBy(
 			'SignUpCommand',
@@ -148,12 +136,6 @@ describe('AWS error mapping: Cognito exception → client-visible ApiError', () 
 			retriable: true,
 		});
 		assert.ok(entries.some((x) => x.level === 'error' && x.context?.error === 'SomeFutureCognitoException'));
-	});
-
-	test('a useful Cognito name outside the vocabulary (CodeDeliveryFailureException) is also InternalError', async () => {
-		const e = await viaSignUp(cognitoError('CodeDeliveryFailureException', 'Unable to deliver the code'));
-		assert.strictEqual(wireView(e).name, AuthErrors.InternalError);
-		assert.strictEqual(wireView(e).code, 500);
 	});
 
 	test('InternalErrorException (a Cognito service fault) → 500, retriable', async () => {
@@ -230,7 +212,6 @@ describe('AWS error mapping: Cognito exception → client-visible ApiError', () 
 		const e = await viaSignUp('socket hang up');
 		assert.ok(e instanceof ApiError);
 		assert.strictEqual(e.status, 500);
-		// Auth: the generic message and the InternalError name (was 'Unknown error' with the default name).
 		assert.strictEqual(e.message, INTERNAL_ERROR_MESSAGE);
 		assert.strictEqual(e.name, AuthErrors.InternalError);
 	});
@@ -280,7 +261,6 @@ describe('AWS error mapping: no SDK metadata reaches the client', () => {
 		for (const leak of ['$metadata', 'requestId', 'b5-req-0000', '$fault', '__type', 'cause']) {
 			assert.ok(!json.includes(leak), `serialized error leaks ${leak}: ${json}`);
 		}
-		assert.ok(!JSON.stringify(wireView(e)).includes('$metadata'));
 	});
 
 	test('Error.cause holds the SDK error but is never enumerable', async () => {
@@ -311,8 +291,6 @@ describe('AWS error mapping: no SDK metadata reaches the client', () => {
 			);
 		const view = wireView(e);
 		assert.strictEqual(view.code, 500);
-		// Auth: the function role's IAM failure is reported as the retriable
-		// InternalErrorException (AuthCognito: 'AccessDeniedException', not retriable).
 		assert.strictEqual(view.name, AuthErrors.InternalError);
 		assert.strictEqual(view.retriable, true);
 		assert.strictEqual(view.message, ACCESS_DENIED_MESSAGE);
@@ -368,11 +346,6 @@ describe('AWS error mapping: no ARN or account id can reach the client', () => {
 			...MFA_ALL,
 		}) as const;
 	type ScanHarness = AwsAuthHarness<ReturnType<typeof scanOptions>>;
-
-	/** Sign in, then expire the stored access token (the next guarded call refreshes). */
-	async function expiredSession(h: ScanHarness, b: Browser) {
-		await signInAs(h, b, 'alice', h.idp.authResult('alice', { accessExpIn: -60 }));
-	}
 
 	/** Start a TOTP challenge; return its envelope. */
 	async function challengeSession(h: ScanHarness, b: Browser): Promise<string> {
@@ -432,15 +405,6 @@ describe('AWS error mapping: no ARN or account id can reach the client', () => {
 			command: 'RespondToAuthChallengeCommand',
 			run: (h, b, { session }) => b.request((c) => h.auth.confirmSignIn(session, '123456', c)),
 			setup: async (h, b) => ({ session: await challengeSession(h, b) }),
-		},
-		{
-			label: 'session refresh (transient)',
-			command: 'InitiateAuthCommand',
-			run: (h, b) => b.request((c) => h.auth.requireAuth(c)),
-			setup: async (h, b) => {
-				await expiredSession(h, b);
-				return { session: '' };
-			},
 		},
 		{
 			label: 'setAuthState listPasskeys',

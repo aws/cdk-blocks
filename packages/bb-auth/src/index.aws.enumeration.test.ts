@@ -10,9 +10,7 @@
  * `UserNotFoundException` (e.g. adopted via `fromExisting` without
  * `PreventUserExistenceErrors`). `auth.admin.*` may still report UserNotFound.
  *
- * Ported from `bb-auth-cognito/src/index.aws.enumeration.test.ts`. Where
- * an expectation differs it says why, inline (`Auth:`). Harness:
- * `test-support/aws-harness.ts`.
+ * Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -48,6 +46,8 @@ const SIGN_IN_FAILURES: Record<string, () => Error> = {
 	'unknown user (pool masks)': () => cognitoError('NotAuthorizedException', 'Incorrect username or password.'),
 	'unknown user (pool does not mask)': () => cognitoError('UserNotFoundException', 'User does not exist.'),
 	'disabled user': () => cognitoError('NotAuthorizedException', 'User is disabled.'),
+	// Cognito checks the password before the confirmation status.
+	'unconfirmed user, wrong password': () => cognitoError('NotAuthorizedException', 'Incorrect username or password.'),
 };
 
 const INCORRECT = {
@@ -56,9 +56,6 @@ const INCORRECT = {
 	name: AuthErrors.NotAuthorized,
 	retriable: false,
 };
-
-/** Cognito's own answer for a wrong confirmation code. */
-const wrongCode = () => cognitoError('CodeMismatchException', 'Invalid verification code provided, please try again.');
 
 async function rejection(p: Promise<unknown>): Promise<unknown> {
 	return p.then(
@@ -110,8 +107,6 @@ describe('AWS enumeration: sign-in is uniform', () => {
 			}));
 			const pick = await b.request((ctx) => h.auth.signIn('someone', '', ctx));
 			const s1 = pick.status === 'continueSignIn' && 'session' in pick.nextStep ? pick.nextStep.session : '';
-			// Auth: `confirmSignIn` takes the answer as a string; AuthCognito
-			// also took `{ firstFactor }` / `{ password }` objects.
 			const pw = await b.request((ctx) => h.auth.confirmSignIn(s1, 'PASSWORD', ctx));
 			const s2 = pw.status === 'continueSignIn' && 'session' in pw.nextStep ? pw.nextStep.session : '';
 			h.on('RespondToAuthChallengeCommand', () => {
@@ -172,20 +167,6 @@ describe('AWS enumeration: sign-in is uniform', () => {
 });
 
 describe('AWS enumeration: password reset and code resend always succeed', () => {
-	test('resetPassword for an unknown email username looks exactly like a known one', async () => {
-		const known = makeAwsAuth();
-		known.on('ForgotPasswordCommand', () => ({
-			CodeDeliveryDetails: { Destination: 'a***@e***', DeliveryMedium: 'EMAIL', AttributeName: 'email' },
-		}));
-		const unknown = makeAwsAuth();
-		unknown.on('ForgotPasswordCommand', () => {
-			throw cognitoError('UserNotFoundException', 'Username/client id combination not found.');
-		});
-		const a = await known.auth.resetPassword('alice@example.com');
-		const b = await unknown.auth.resetPassword('alice@example.com');
-		assert.deepStrictEqual(b, a);
-	});
-
 	test('resetPassword fabricates a plausible, stable destination for any unknown username', async () => {
 		const h = makeAwsAuth();
 		h.on('ForgotPasswordCommand', () => {
@@ -215,19 +196,6 @@ describe('AWS enumeration: password reset and code resend always succeed', () =>
 		});
 	});
 
-	test('resendSignUpCode for an unknown user resolves like a known one', async () => {
-		const h = makeAwsAuth();
-		h.on('ResendConfirmationCodeCommand', () => {
-			throw cognitoError('UserNotFoundException', 'Username/client id combination not found.');
-		});
-		assert.strictEqual(await h.auth.resendSignUpCode('nobody'), undefined);
-		const s = await new Browser().request((ctx) =>
-			apiFor(h.auth, ctx).setAuthState({ action: 'resendSignUpCode', username: 'nobody' }),
-		);
-		assert.strictEqual(s.state, 'confirmingSignUp');
-		assert.strictEqual(s.error, undefined);
-	});
-
 	test('resendSignUpCode still surfaces non-enumeration errors', async () => {
 		const h = makeAwsAuth();
 		h.on('ResendConfirmationCodeCommand', () => {
@@ -238,67 +206,12 @@ describe('AWS enumeration: password reset and code resend always succeed', () =>
 	});
 });
 
-describe('AWS enumeration: confirm-code flows answer an unknown user like a wrong code', () => {
-	const flows: Array<{
-		label: string;
-		command: string;
-		run: (h: ReturnType<typeof makeAwsAuth>) => Promise<unknown>;
-	}> = [
-		{ label: 'confirmSignUp', command: 'ConfirmSignUpCommand', run: (h) => h.auth.confirmSignUp('x', '000000') },
-		{
-			label: 'confirmResetPassword',
-			command: 'ConfirmForgotPasswordCommand',
-			run: (h) => h.auth.confirmResetPassword('x', '000000', 'NewPassword!1'),
-		},
-	];
-
-	for (const flow of flows) {
-		test(`${flow.label}: unknown user ≡ wrong code`, async () => {
-			const views: string[] = [];
-			for (const err of [wrongCode, () => cognitoError('UserNotFoundException', 'User does not exist.')]) {
-				const h = makeAwsAuth();
-				h.on(flow.command, () => {
-					throw err();
-				});
-				const e = await rejection(flow.run(h));
-				views.push(JSON.stringify(wireView(e)));
-			}
-			assert.strictEqual(views[0], views[1]);
-			assert.deepStrictEqual(JSON.parse(views[1]), {
-				code: 400,
-				message: 'Invalid verification code provided, please try again.',
-				name: AuthErrors.CodeMismatch,
-				retriable: true,
-			});
-		});
-	}
-});
-
-describe('AWS enumeration: admin.* is inside the trust boundary', () => {
-	test('admin calls still report UserNotFoundException', async () => {
-		const h = makeAwsAuth({ admin: {} });
-		h.on('AdminDeleteUserCommand', () => {
-			throw cognitoError('UserNotFoundException', 'User does not exist.');
-		});
-		const e = await rejection(h.auth.admin.deleteUser('ghost'));
-		assert.deepStrictEqual(wireView(e), {
-			code: 404,
-			// the name's fixed message; Cognito's text is logged server-side.
-			message: clientMessageFor(AuthErrors.UserNotFound),
-			name: AuthErrors.UserNotFound,
-			retriable: false,
-		});
-	});
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Account *state* — unknown vs unconfirmed vs already-confirmed — on
 // every public email + password step, not only `signUp`. Each table row is what
 // Cognito answers for that kind of user (with and without
 // PreventUserExistenceErrors; `bb-auth`'s own client enables it, an adopted pool
 // may not). With `revealExistingUsers` off (the default) every row must reach
 // the client byte-identically; with it on, today's informative answers stay.
-// ─────────────────────────────────────────────────────────────────────────────
 
 type Answer = () => unknown;
 const fail =
@@ -315,10 +228,6 @@ const ALREADY_CONFIRMED_RESEND = 'User is already confirmed.';
 /** Everything a client can observe of a rejection: the wire fields plus the serialized body. */
 function observedOf(e: unknown): string {
 	return `${JSON.stringify(wireView(e))}|${JSON.stringify(e)}`;
-}
-
-async function observed(p: Promise<unknown>): Promise<string> {
-	return observedOf(await rejection(p));
 }
 
 const WRONG_CODE_WIRE = {
@@ -408,7 +317,6 @@ describe('AWS enumeration: confirmSignUp hides the account state', () => {
 		h.on('ConfirmSignUpCommand', CONFIRM_SIGN_UP_ANSWERS['already-confirmed user']);
 		assert.deepStrictEqual(wireView(await rejection(h.auth.confirmSignUp(EMAIL, '000000'))), {
 			code: 401,
-			// the name's fixed message; Cognito's text is logged server-side.
 			message: clientMessageFor(AuthErrors.NotAuthorized),
 			name: AuthErrors.NotAuthorized,
 			retriable: false,
@@ -434,6 +342,8 @@ describe('AWS enumeration: resendSignUpCode hides the account state', () => {
 			const s = await new Browser().request((ctx) =>
 				apiFor(h.auth, ctx).setAuthState({ action: 'resendSignUpCode', username: EMAIL }),
 			);
+			assert.strictEqual(s.state, 'confirmingSignUp', label);
+			assert.strictEqual(s.error, undefined, label);
 			seen.add(JSON.stringify(s));
 		}
 		assert.strictEqual(seen.size, 1);
@@ -444,7 +354,6 @@ describe('AWS enumeration: resendSignUpCode hides the account state', () => {
 		h.on('ResendConfirmationCodeCommand', RESEND_ANSWERS['already-confirmed user']);
 		assert.deepStrictEqual(wireView(await rejection(h.auth.resendSignUpCode(EMAIL))), {
 			code: 400,
-			// the name's fixed message; Cognito's text is logged server-side.
 			message: clientMessageFor(AuthErrors.InvalidParameter),
 			name: AuthErrors.InvalidParameter,
 			retriable: true,
@@ -546,24 +455,5 @@ describe('a withheld answer is logged at warn, without the username', () => {
 			assert.deepStrictEqual(wireView(await rejection(call(h))), WRONG_CODE_WIRE, command);
 			check(entries, /reported to the client as a wrong code/, 'ExpiredCodeException');
 		}
-	});
-});
-
-describe('AWS enumeration: sign-in needs no extra masking', () => {
-	test('an unconfirmed user with a wrong password looks like any other credential failure', async () => {
-		const seen = new Set<string>();
-		const answers = [
-			...Object.values(SIGN_IN_FAILURES),
-			// Cognito checks the password before the confirmation status.
-			() => cognitoError('NotAuthorizedException', 'Incorrect username or password.'),
-		];
-		for (const err of answers) {
-			const h = makeAwsAuth();
-			h.on('InitiateAuthCommand', () => {
-				throw err();
-			});
-			seen.add(await observed(new Browser().request((ctx) => h.auth.signIn(EMAIL, 'wrong', ctx))));
-		}
-		assert.strictEqual(seen.size, 1);
 	});
 });

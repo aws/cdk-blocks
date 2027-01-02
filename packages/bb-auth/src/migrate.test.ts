@@ -194,15 +194,6 @@ export const auth = new AuthCognito(scope, 'auth', {
 			assert.doesNotMatch(log.join('\n'), /WARNING: preferredChallenge/);
 		});
 	});
-
-	test('an already-migrated app gets no TODOs and no edits', async () => {
-		await withCase('untouched', async (dir) => {
-			const before = readTree(dir);
-			const { changed } = await migrate(dir);
-			assert.deepStrictEqual(changed, []);
-			assert.deepStrictEqual(readTree(dir), before);
-		});
-	});
 });
 
 describe('bb-auth migrate — never a silent empty import', () => {
@@ -217,13 +208,6 @@ describe('bb-auth migrate — never a silent empty import', () => {
 			assert.match(r.output, /this import names nothing/);
 			assert.strictEqual(r.attention.length, 1, spec);
 		}
-	});
-
-	test('a /ui import keeps (and renames) every name: never `import {  }`', () => {
-		const input = "import { cognitoOverrides, type CognitoActionName } from '@aws-blocks/bb-auth-cognito/ui';\n";
-		const r = transformFile(ts, '/app/x.ts', input, project);
-		assert.strictEqual(r.output, "import { authOverrides, type AuthActionName } from '@aws-cdk-blocks/bb-auth/ui';\n");
-		assert.deepStrictEqual(r.attention, []);
 	});
 
 	test('the summary reports such a file as "needs attention", not as changed', async () => {

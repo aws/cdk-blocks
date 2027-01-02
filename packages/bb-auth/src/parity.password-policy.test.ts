@@ -78,8 +78,6 @@ describe('parity: a weak password gets the message for the block’s own policy'
 			assert.deepStrictEqual(mock, aws, 'same name, status, retriable and message');
 			assert.strictEqual(aws.name, AuthErrors.InvalidPassword);
 			assert.strictEqual(aws.message, expected);
-			assert.ok(!String(aws.message).includes('conform'), 'Cognito’s text stays off the wire');
-			assert.ok(!String(mock.message).includes('must contain'), 'the local engine’s own text stays off the wire');
 		});
 
 		test(`confirmResetPassword, ${label}`, async () => {

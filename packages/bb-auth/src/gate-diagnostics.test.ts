@@ -172,12 +172,6 @@ describe('mode-gate diagnostics', () => {
 		assert.deepStrictEqual(diagnostics, []);
 	});
 
-	test('PasswordGate off: the diagnostic names the gate error', () => {
-		const diagnostics = diagnose('passwordOff');
-		assert.strictEqual(diagnostics.length, 1, diagnostics.join('\n---\n'));
-		assert.match(diagnostics[0], /ERROR_emailPassword_is_disabled_on_this_Auth_instance/);
-	});
-
 	test('PasswordGate off: the exact two lines the README quotes (arity first, the cause in the related line)', () => {
 		// A compiler limit (DESIGN.md, "Mode gates"): the first line is an arity
 		// error and the gate's name is only in the related information. The

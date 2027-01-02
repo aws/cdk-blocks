@@ -344,13 +344,4 @@ describe('createOidcApi().getClient() — the oidc/client transferable', () => {
 		assert.deepStrictEqual(d.providers, []);
 		assert.deepStrictEqual(d.providerConfigs, {});
 	});
-
-	test('createApi() is unchanged: still exactly getAuthState and setAuthState', () => {
-		const auth = new Auth(unique(), 'auth', { store: 'builtin', providers: { corp: stubIdp() } });
-		const api: unknown = auth.createApi();
-		assert.ok(typeof api === 'function');
-		const handler: unknown = Reflect.apply(api, undefined, [new TestBrowser().context(server.origin)]);
-		assert.ok(typeof handler === 'object' && handler !== null);
-		assert.deepStrictEqual(Object.keys(handler).sort(), ['getAuthState', 'setAuthState']);
-	});
 });

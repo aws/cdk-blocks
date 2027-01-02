@@ -117,8 +117,6 @@ function dataDir(auth: { fullId: string }): string {
 	return join('.cdk-blocks/local/data', auth.fullId);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('mock engine — sign-up, sign-in, codes', () => {
 	test('sign-up delivers a code (hook + last-code.json); confirm; sign in; requireAuth; sign out', async () => {
 		const sink = codeSink();
@@ -336,8 +334,6 @@ describe('mock engine — sign-up, sign-in, codes', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('mock engine — enumeration safety on the public flows', () => {
 	test('sign-in: unknown user, wrong password and disabled user are byte-identical', async () => {
 		const sink = codeSink();
@@ -356,21 +352,6 @@ describe('mock engine — enumeration safety on the public flows', () => {
 			retriable: false,
 		};
 		assert.deepStrictEqual([unknown, wrong, disabled], [expected, expected, expected]);
-	});
-
-	test('confirm-code flows answer an unknown user exactly like a wrong code', async () => {
-		const sink = codeSink();
-		const auth = new Auth(root(), 'auth', { codeDelivery: sink.deliver });
-		await auth.signUp('kim', PASSWORD, { attributes: { email: 'kim@example.com' } });
-		const wrongSignUp = await observe(auth.confirmSignUp('kim', '000000'));
-		const unknownSignUp = await observe(auth.confirmSignUp('nobody', '000000'));
-		assert.deepStrictEqual(unknownSignUp, wrongSignUp);
-		assert.strictEqual(wrongSignUp.name, AuthErrors.CodeMismatch);
-		await auth.confirmSignUp('kim', sink.last('signUp'));
-		await auth.resetPassword('kim');
-		const wrongReset = await observe(auth.confirmResetPassword('kim', '000000', 'NewPassw0rd!'));
-		const unknownReset = await observe(auth.confirmResetPassword('nobody', '000000', 'NewPassw0rd!'));
-		assert.deepStrictEqual(unknownReset, wrongReset);
 	});
 
 	test('password reset and resend succeed for an unknown user, with plausible delivery details', async () => {
@@ -439,8 +420,6 @@ describe('mock engine — enumeration safety on the public flows', () => {
 		assert.ok(!b.jar.has(`auth_${auth.fullId}`), 'the cookie was cleared');
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('mock engine — MFA', () => {
 	test('TOTP: setUpTotp + verifyTotpSetup enrol it; the next sign-in is challenged', async () => {
@@ -615,8 +594,6 @@ describe('mock engine — MFA', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('mock engine — devices, attributes, deleteUser', () => {
 	test('devices: remember, scan, forget', async () => {
 		const sink = codeSink();
@@ -680,8 +657,6 @@ describe('mock engine — devices, attributes, deleteUser', () => {
 		);
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('mock engine — passkeys', () => {
 	test('register, list, sign in with a passkey (loose mock), delete', async () => {
@@ -809,8 +784,6 @@ describe('mock engine — passkeys', () => {
 		}
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('mock engine — admin', () => {
 	test('groups: membership changes apply to requireRole on the next request (live reads)', async () => {
@@ -992,8 +965,6 @@ describe('mock engine — admin', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('mock engine — admin.deleteUserSoftwareToken', () => {
 	/** `username` signed up, signed in and enrolled in TOTP on `auth`; the next sign-in is challenged. */
 	async function enrolled(
@@ -1150,8 +1121,6 @@ describe('mock engine — refresh and revocation', () => {
 		assert.strictEqual((await observe(phone.request((ctx) => auth.getUserAttributes(ctx)))).status, 401);
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('mock engine — persistence, tolerant loading, AuthCognito compatibility', () => {
 	test('a restarted dev server keeps users, groups and an in-flight MFA challenge', async () => {

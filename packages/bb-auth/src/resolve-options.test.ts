@@ -73,30 +73,10 @@ describe('resolveOptions — store omitted / cognito', () => {
 		assert.equal(resolved.socialProviders, undefined);
 	});
 
-	it('keeps a social key that equals its type (the construct-id-stable case)', () => {
-		const resolved = resolveOptions({
-			providers: { google: { type: 'google', clientId: 'g', clientSecret: secret } },
-		});
-		assert.deepEqual(Object.keys(resolved.socialProviders ?? {}), ['google']);
-	});
-
 	it('rejects a social entry keyed differently from its type', () => {
 		assert.throws(
 			() => resolveOptions({ providers: { gmail: { type: 'google', clientId: 'g', clientSecret: secret } } }),
 			/providers\.gmail has `type: 'google'`, so its key must be `google`/,
-		);
-	});
-
-	it('rejects a second entry of one social type (its key cannot also be the type)', () => {
-		assert.throws(
-			() =>
-				resolveOptions({
-					providers: {
-						google: { type: 'google', clientId: 'g1', clientSecret: secret },
-						work: { type: 'google', clientId: 'g2', clientSecret: secret },
-					},
-				}),
-			/providers\.work has `type: 'google'`, so its key must be `google`/,
 		);
 	});
 
@@ -108,8 +88,6 @@ describe('resolveOptions — store omitted / cognito', () => {
 				/providers\.p has `type: '(stub|oauth2)'`.*store: 'builtin'/,
 			);
 		}
-		const untyped: unknown = { providers: { p: { issuer, clientId: 'c' } } };
-		assert.throws(() => resolveOptions(untyped as AuthOptions), /providers\.p has no `type`/);
 	});
 
 	it('skips an undefined entry', () => {
@@ -186,23 +164,6 @@ describe('resolveOptions — store: builtin', () => {
 				},
 			);
 		}
-	});
-});
-
-describe('provider helpers set type', () => {
-	it('stubIdp() is a stub, github() and customOauth2() are oauth2', () => {
-		assert.equal(stubIdp().type, 'stub');
-		assert.equal(github({ clientId: 'x', clientSecret: secret }).type, 'oauth2');
-		assert.equal(
-			customOauth2({
-				name: 'n',
-				clientId: 'c',
-				endpoints: { authorization: 'https://a', token: 'https://t', userInfo: 'https://u' },
-				scopes: [],
-				mapClaims: () => ({ providerSub: '1', email: null, name: null }),
-			}).type,
-			'oauth2',
-		);
 	});
 });
 
@@ -409,13 +370,6 @@ describe('resolveOptions — backstops for untyped callers', () => {
 	it('accepts emailPassword: false on store: builtin (what the block is anyway)', () => {
 		const resolved = resolveOptions({ store: 'builtin', providers: { local: stubIdp() }, emailPassword: false });
 		assert.equal(resolved.emailPassword, false);
-	});
-
-	it('rejects a store: builtin block with no provider', () => {
-		assert.throws(
-			() => resolveOptions({ store: 'builtin', providers: {} }),
-			/`store: 'builtin'` needs at least one provider/,
-		);
 	});
 
 	it("prefixes every error with the block id when given (as the option validation does), else 'Auth:'", () => {

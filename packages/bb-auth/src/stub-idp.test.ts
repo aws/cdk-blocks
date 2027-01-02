@@ -88,6 +88,7 @@ async function continueThroughPicker(b: TestBrowser, start: Response, sub: strin
 	assert.match(html, /<h1>CDK Blocks stub IdP: sign in<\/h1>/);
 	assert.match(html, /Alice/);
 	assert.match(html, /Bob/);
+	assert.match(html, /<form method="POST"/);
 
 	// Submit the picker the way the browser does: its hidden fields are the authorize parameters.
 	const form = new URLSearchParams(new URL(authorize).searchParams);
@@ -734,30 +735,6 @@ describe('stub IdP — /authorize accepts only the registered client and redirec
 		assert.strictEqual(`${back.origin}${back.pathname}`, CALLBACK());
 		assert.strictEqual(back.searchParams.get('error'), 'access_denied');
 		assert.strictEqual(back.searchParams.get('state'), 'st-1');
-	});
-
-	test('the legitimate flow still works: the app callback gets the code (onAuthorize, and the picker)', async () => {
-		new Auth(unique(), 'auth', {
-			store: 'builtin',
-			providers: { corp: stubIdp({ users: [ALICE, BOB], onAuthorize: (r) => r.users[1] }) },
-		});
-		const direct = await getAuthorize(authorizeQuery());
-		assert.strictEqual(direct.status, 302);
-		const landed = new URL(location(direct, server.origin));
-		assert.strictEqual(`${landed.origin}${landed.pathname}`, CALLBACK());
-		assert.ok(landed.searchParams.get('code'));
-		assert.strictEqual(landed.searchParams.get('state'), 'st-1');
-
-		clearRouteRegistry();
-		makeStubAuth();
-		const picker = await getAuthorize(authorizeQuery());
-		assert.strictEqual(picker.status, 200);
-		assert.match(await picker.text(), /<form method="POST"/);
-		const submitted = await submitPicker(authorizeQuery());
-		assert.strictEqual(submitted.status, 302);
-		const back = new URL(location(submitted, server.origin));
-		assert.strictEqual(`${back.origin}${back.pathname}`, CALLBACK());
-		assert.ok(back.searchParams.get('code'));
 	});
 
 	test('the registered redirect URI follows redirects.callbackPath (the default path is then refused)', async () => {

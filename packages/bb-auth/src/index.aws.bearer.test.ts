@@ -161,10 +161,12 @@ describe('AWS allowBearerAuth — Cognito access tokens (pool users)', () => {
 		const user = await h.auth.requireAuth(withBearer(new Browser().context(), token));
 		assert.strictEqual(user.userId, 'Google_1234567890');
 		assert.strictEqual(user.signInProvider, 'google');
+		assert.deepStrictEqual(user.federatedIdentity, { providerId: 'google', sub: '1234567890' });
 		const native = await h.auth.requireAuth(
 			withBearer(new Browser().context(), h.idp.sign(accessClaims('Google_1', { client_id: TEST_CLIENT_ID }))),
 		);
 		assert.strictEqual(native.signInProvider, 'password', 'only the hosted-UI client implies federation');
+		assert.strictEqual(native.federatedIdentity, undefined);
 	});
 
 	test('rejections → 401 NotAuthenticated, no metadata: alg none, HS256, wrong client / issuer / key / token_use, expired', async () => {
@@ -327,21 +329,6 @@ describe('AWS allowBearerAuth — extra app clients (client-driven frontends on 
 		const user = await h.auth.requireAuth(withBearer(new Browser().context(), token));
 		assert.strictEqual(user.signInProvider, 'google');
 		assert.deepStrictEqual(user.federatedIdentity, { providerId: 'google', sub: '1234567890' });
-	});
-});
-
-describe('AWS federatedIdentity — Cognito-federated bearer users', () => {
-	test('a hosted-UI client token carries { providerId, sub } read from the username', async () => {
-		const h = makeBearerAuth({ hostedUi: true });
-		const token = h.idp.sign(accessClaims('Google_1234567890', { client_id: HOSTED_UI_CLIENT_ID }));
-		const user = await h.auth.requireAuth(withBearer(new Browser().context(), token));
-		assert.deepStrictEqual(user.federatedIdentity, { providerId: 'google', sub: '1234567890' });
-	});
-
-	test('a native-client (password) token has none', async () => {
-		const h = makeBearerAuth({ hostedUi: true });
-		const user = await h.auth.requireAuth(withBearer(new Browser().context(), h.idp.sign(accessClaims('alice'))));
-		assert.strictEqual(user.federatedIdentity, undefined);
 	});
 });
 

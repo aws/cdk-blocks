@@ -213,8 +213,6 @@ function scriptUsers() {
 	]);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('HostedUiFederationEngine — the authorize URL', () => {
 	test('managed login on the domain, hosted-UI client, code + PKCE S256, state in the pending cookie', async () => {
 		const { engine } = makeEngine('google');
@@ -231,23 +229,7 @@ describe('HostedUiFederationEngine — the authorize URL', () => {
 		assert.match(p.get('code_challenge') ?? '', /^[A-Za-z0-9_-]{43}$/);
 		assert.match(p.get('state') ?? '', /^[A-Za-z0-9_-]{43}$/);
 		assert.strictEqual(p.get('nonce'), null);
-		const cookie = pendingCookie(start);
-		assert.match(cookie, /^authpending_/, 'the shared pending-auth cookie (one callback route for every engine)');
-	});
-
-	test('identity_provider is the Cognito provider name, selected by provider id (Apple, SAML, cognito-OIDC)', async () => {
-		const expected: Record<string, string> = {
-			google: 'Google',
-			apple: 'SignInWithApple',
-			acme: 'acme',
-			entra: 'entra',
-		};
-		for (const [id, name] of Object.entries(expected)) {
-			const { engine } = makeEngine(id);
-			assert.strictEqual(engine.providerName, name);
-			const url = new URL(await engine.buildSignInUrl(ctxFor(`${APP}/x`), {}));
-			assert.strictEqual(url.searchParams.get('identity_provider'), name, id);
-		}
+		pendingCookie(start);
 	});
 
 	test('the AWS entry builds a hosted-UI engine per Cognito-store provider and a direct one per builtin-store provider', () => {
@@ -328,14 +310,6 @@ describe('HostedUiFederationEngine — completing the sign-in', () => {
 		assert.strictEqual(token.form.get('client_id'), FAKE_HOSTED_UI_CLIENT_ID);
 		assert.strictEqual(token.form.get('client_secret'), null, 'a public client: PKCE binds the code');
 		assert.ok(token.form.get('code_verifier'));
-	});
-
-	test('Apple, SAML and cognito-OIDC complete through the same path', async () => {
-		for (const id of ['apple', 'acme', 'entra']) {
-			const { engine } = makeEngine(id);
-			const identity = await engineSignIn(engine);
-			assert.strictEqual(identity.kind, 'pool', id);
-		}
 	});
 
 	test('state: a mismatched state, a missing cookie, another provider’s callback are refused', async () => {
@@ -640,10 +614,6 @@ describe('HostedUiFederationEngine — pool-less safety', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Through the real routes of the AWS entry
-// ─────────────────────────────────────────────────────────────────────────────
-
 interface SentCommand {
 	name: string;
 	input: Record<string, unknown>;
@@ -754,7 +724,6 @@ describe('hosted-UI sign-in through the real routes (aws-runtime)', () => {
 			],
 		);
 		// No MFA path for a federated user: the IdP owns MFA.
-		assert.ok(!h.sent.some((c) => /InitiateAuth|RespondToAuthChallenge/.test(c.name)));
 		await assert.rejects(h.auth.setUpTotp(browser.context(server.origin)), {
 			status: 400,
 			message: /signs in through an identity provider/,

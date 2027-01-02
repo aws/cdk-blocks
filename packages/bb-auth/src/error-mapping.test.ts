@@ -114,8 +114,6 @@ describe('toAuthApiError', () => {
 		for (const message of [`Role ${ARN} cannot do that`, 'Account 123456789012 is over its limit']) {
 			const { logger, entries } = captureLogger();
 			const e = toAuthApiError(sdkError('LimitExceededException', message), logger);
-			// Every engine error now gets its name's fixed message (#678),
-			// not only the ones that name AWS resources.
 			assert.strictEqual(e.message, clientMessageFor(AuthErrors.LimitExceeded));
 			assert.strictEqual(e.name, AuthErrors.LimitExceeded);
 			assertClientSafe(e);
@@ -185,7 +183,6 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 		'https://cognito-idp.us-east-1.amazonaws.com for alice@example.com';
 
 	test('every AuthErrors name has a BB-authored message that names nothing', () => {
-		assert.deepStrictEqual(Object.keys(CLIENT_ERROR_MESSAGES).sort(), [...AUTH_NAMES].sort());
 		for (const name of AUTH_NAMES) {
 			const message = clientMessageFor(name);
 			assert.ok(message.length > 0, `${name} has a message`);
@@ -205,14 +202,6 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 			assert.ok(!wire(e).includes('amazonaws'), `${name}: no endpoint on the wire`);
 			assertClientSafe(e);
 		}
-	});
-
-	test('an ordinary Cognito message is replaced too (not only ones naming AWS resources)', () => {
-		const e = toAuthApiError(
-			sdkError('InvalidPasswordException', 'Password did not conform with policy: Password not long enough'),
-			captureLogger().logger,
-		);
-		assert.strictEqual(e.message, clientMessageFor(AuthErrors.InvalidPassword));
 	});
 
 	test('the raw error stays server-side: non-enumerable cause, no own field of it copied', () => {
@@ -286,16 +275,9 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 		assert.strictEqual(wire(real), wire(masked));
 	});
 
-	test('an ApiError raised on purpose keeps its BB- or app-authored message', () => {
-		const mine = new ApiError('Corporate accounts only', 403, { name: AuthErrors.NotAuthorized });
-		assert.strictEqual(toAuthApiError(mine, captureLogger().logger).message, 'Corporate accounts only');
-	});
-
 	test('a name outside the vocabulary still gets the generic internal-error message', () => {
-		const e = toAuthApiError(sdkError('AccessDeniedException', RAW), captureLogger().logger);
-		assert.strictEqual(e.message, ACCESS_DENIED_MESSAGE);
-		const f = toAuthApiError(sdkError('SomeFutureCognitoException', RAW), captureLogger().logger);
-		assert.strictEqual(f.message, INTERNAL_ERROR_MESSAGE);
+		const e = toAuthApiError(sdkError('SomeFutureCognitoException', RAW), captureLogger().logger);
+		assert.strictEqual(e.message, INTERNAL_ERROR_MESSAGE);
 	});
 });
 

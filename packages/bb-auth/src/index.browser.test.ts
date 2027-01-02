@@ -10,12 +10,11 @@
  *   reaches no server code — not `./index.mock.js` (or the other server
  *   entries / the runtime stub), no Node built-in, no AWS SDK or CDK, and not
  *   core's server entry.
- * - Actually loads both entries in a fresh Node process under
+ * - Actually loads the `./ui` entry in a fresh Node process under
  *   `--conditions=browser`, which fails on a missing named export the same
- *   way a browser bundle does (the removed `bb-auth-cognito` / `bb-auth-basic`
- *   browser entries failed exactly like that, on `ApiNamespace`).
- * - Checks the browser entry is a named-export superset of the default entry
- *   and that every runtime method throws a "server-side" error.
+ *   way a browser bundle does. `conditional-exports.test.ts` in
+ *   `packages/blocks` loads the root entry and compares its exports.
+ * - Checks that every runtime method throws a "server-side" error.
  * - Nothing in `bb-auth`'s source broadcasts auth changes
  *   itself; `submitAuthAction` in the shared UI is the only notifier.
  */
@@ -186,14 +185,6 @@ describe('Auth browser entry', () => {
 			[...graph.files].some((f) => f.endsWith(join('auth-common', 'dist', 'ui.js'))),
 			'the graph reaches the shared renderer',
 		);
-	});
-
-	test('loads under --conditions=browser and is a named-export superset of the default entry', () => {
-		const browserNames = loadExports('@aws-cdk-blocks/bb-auth', 'browser');
-		const defaultNames = loadExports('@aws-cdk-blocks/bb-auth');
-		const missing = defaultNames.filter((n) => !browserNames.includes(n));
-		assert.deepStrictEqual(missing, [], 'every default-entry export exists in the browser entry');
-		assert.ok(browserNames.includes('Auth') && browserNames.includes('AuthErrors'));
 	});
 
 	test('./ui loads under --conditions=browser', () => {

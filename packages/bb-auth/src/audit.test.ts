@@ -381,27 +381,12 @@ describe('audit: off by default and best-effort', () => {
 		const h = makeAuth({ logger: log.logger, audit: throwing });
 		h.native.addUser('alice', 'Passw0rd!');
 		const b = new Browser();
-		await b.request((ctx) => h.auth.signIn('alice', 'Passw0rd!', ctx));
+		const r = await b.request((ctx) => h.auth.signIn('alice', 'Passw0rd!', ctx));
+		assert.strictEqual(r.status, 'signedIn');
 		await b.request((ctx) => h.auth.signOut(ctx));
+		await assert.rejects(h.auth.signIn('alice', 'wrong', makeContext()), { name: AuthErrors.NotAuthorized });
 		const warns = log.entries.filter((e) => e.level === 'warn' && e.message.includes('audit'));
 		assert.strictEqual(warns.length, 1, 'warned once, not per record');
 		assert.deepStrictEqual(warns[0].context, { error: 'TypeError' });
-	});
-
-	test('an audit logger that throws does not change the sign-in result', async () => {
-		const throwing: ChildLogger = {
-			debug: () => {},
-			info: () => {
-				throw new Error('log sink down');
-			},
-			warn: () => {},
-			error: () => {},
-			child: () => throwing,
-		};
-		const h = makeAuth({ audit: throwing });
-		h.native.addUser('alice', 'Passw0rd!');
-		const r = await new Browser().request((ctx) => h.auth.signIn('alice', 'Passw0rd!', ctx));
-		assert.strictEqual(r.status, 'signedIn');
-		await assert.rejects(h.auth.signIn('alice', 'wrong', makeContext()), { name: AuthErrors.NotAuthorized });
 	});
 });

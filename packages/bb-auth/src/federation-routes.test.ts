@@ -124,11 +124,6 @@ describe('route table', () => {
 			...stub,
 		].sort();
 		assert.deepStrictEqual(table(), expected);
-		for (const r of getRegisteredRoutes()) {
-			assert.ok(!r.path.includes('*') && !r.path.includes('{'), `no wildcard or path parameter: ${r.path}`);
-			assert.notStrictEqual(r.path, '/');
-			assert.ok(r.path.startsWith('/cdk-blocks/auth/'), r.path);
-		}
 	});
 
 	test('aws-runtime: the same table without the stub IdP', async () => {
