@@ -2544,13 +2544,35 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
 
   // ── P0.4: config.json ordering dependency ────────────────────
   describe('config.json deploy ordering (P0.4)', () => {
+    for (const [label, createBuild, props] of [
+      ['SPA', createSpaBuildOutput, () => ({})],
+      ['SSR', createNextjsBuildOutput, () => ({ framework: 'nextjs' as const, customAdapter: createNextjsFixtureAdapter(tmpDir) })],
+    ] as const) {
+      it(`keeps the config placeholder out of staged static assets during rollback (${label})`, () => {
+        createBuild(tmpDir);
+        const app = new App();
+        const stack = new Stack(app, 'ConfigRollbackStack');
+        new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, ...props() });
+        const assembly = app.synth();
+        const resources = assembly.getStackByName(stack.stackName).template.Resources;
+        const assets = Object.entries(resources).filter(([id]) => id.includes('AssetDeployment'));
+        let checked = 0;
+        for (const [, resource] of assets) {
+          const deployment = resource as { Type: string; Properties: { SourceObjectKeys: string[] } };
+          if (deployment.Type !== 'Custom::CDKBucketDeployment') continue;
+          for (const key of deployment.Properties.SourceObjectKeys) {
+            const dir = path.join(assembly.directory, `asset.${key.replace(/\.zip$/, '')}`);
+            assert.ok(fs.existsSync(path.join(dir, 'index.html')), 'static content is still staged');
+            assert.ok(!fs.existsSync(path.join(dir, '.blocks-sandbox', 'config.json')), 'assets must not overwrite runtime config');
+            checked++;
+          }
+        }
+        assert.ok(checked > 0, 'checked a static deployment');
+      });
+    }
+
     it('BlocksConfigDeployment depends on the asset deployments', () => {
-      // The asset deployments upload the whole static dir — including the
-      // placeholder `.blocks-sandbox/config.json` — to the same key the
-      // resolved config writes to. Without an ordering dependency the
-      // placeholder can clobber the real config. The previous
-      // `tryFindChild('AssetDeployment')` never matched the real child ids
-      // (AssetDeploymentImmutable/Html/Mutable), so the dep was never wired.
+      // Older asset archives may still contain the placeholder during an upgrade.
       createSpaBuildOutput(tmpDir);
       const app = new App();
       const stack = new Stack(app, 'ConfigOrderStack');
@@ -2887,13 +2909,7 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
       return Object.values(crs).map((cr) => (cr as { Properties: Record<string, unknown> }).Properties);
     };
 
-    it('uploads the placeholder config.json with a no-cache directive, never the 1-year mutable cache-control', () => {
-      // The build-time placeholder (`{_placeholder:true}`) is written into the
-      // static dir. If it inherits the mutable asset tier's
-      // `s-maxage=31536000` and an edge caches it during the deploy window, the
-      // edge serves the placeholder for up to a year — breaking every client
-      // API call. It must instead be uploaded as a no-cache path so the edge
-      // never caches it long-term.
+    it('keeps the config key out of the long-lived mutable cache tier', () => {
       createSpaBuildOutput(tmpDir);
       const app = new App();
       const stack = new Stack(app, 'PlaceholderCacheStack');
@@ -2905,8 +2921,7 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
       const includes = (p: Record<string, unknown>) => (p.Include as string[] | undefined) ?? [];
       const excludes = (p: Record<string, unknown>) => (p.Exclude as string[] | undefined) ?? [];
 
-      // A deployment must upload `.blocks-sandbox/config.json` with the
-      // no-cache directive (this is the placeholder upload).
+      // The no-cache filter must still cover the reserved config key.
       const noCacheDeploy = deployments.find(
 				(p) =>
 					includes(p).includes('.blocks-sandbox/config.json') &&
@@ -2914,7 +2929,7 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
       );
       assert.ok(
         noCacheDeploy,
-				'placeholder .blocks-sandbox/config.json must be uploaded with ' +
+				'the config key must be registered with ' +
 					'"no-cache, no-store, must-revalidate"',
       );
 

@@ -2565,7 +2565,14 @@ export class HostingConstruct extends Construct {
       const htmlCacheControl = 'max-age=0, must-revalidate';
       const noStoreCacheControl = 'no-cache, no-store, must-revalidate';
       const htmlGlobs = ['*.html', '**/*.html'];
-      const staticSource = Source.asset(manifest.staticAssets.directory);
+      // Rollback can replay the asset upload without re-running BlocksConfigDeployment.
+      // Keep the synth placeholder out of every pass that shares this archive.
+      const configKey = '.blocks-sandbox/config.json';
+      const configPath = path.join(manifest.staticAssets.directory, configKey);
+      const hasPlaceholder = noCachePaths?.includes(configKey) &&
+        fs.statSync(configPath, { throwIfNoEntry: false })?.isFile() &&
+        fs.readFileSync(configPath, 'utf8') === '{"_placeholder":true}';
+      const staticSource = Source.asset(manifest.staticAssets.directory, hasPlaceholder ? { exclude: [configKey] } : undefined);
       // Track the asset deployments so the per-extension font Content-
       // Type deployments can declare an explicit `addDependency` —
       // without this, CDK is free to reorder them and a font deployment

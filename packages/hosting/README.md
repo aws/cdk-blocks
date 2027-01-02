@@ -1596,6 +1596,11 @@ values (the `'none'` door uses its own tiers, see
 | Fonts (`.woff2`, `.woff`, `.ttf`, `.otf`, `.eot`), hashed ones included | `staticAssets.cacheControl`, else `public, s-maxage=31536000, max-age=0, must-revalidate` |
 | Everything else | `staticAssets.cacheControl`, else `public, s-maxage=31536000, max-age=0, must-revalidate` |
 
+CDK Blocks stages the site without the placeholder at
+`.blocks-sandbox/config.json`. Only the separate runtime config upload writes
+that key, so replaying a static asset upload during rollback cannot replace
+the resolved config with a placeholder.
+
 Fonts are uploaded again with an explicit `Content-Type`, after the other
 files, so a hashed font under `immutablePaths` (for example Next.js
 `_next/static/media/*.woff2`) gets the mutable value, not `immutable`:
