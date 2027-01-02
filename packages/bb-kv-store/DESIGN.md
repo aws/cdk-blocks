@@ -444,3 +444,31 @@ The value checks are excluded because they guard a write. `get` returns `null` f
 **Decision:** `appendToList(key, field, items)` appends to one top-level list field in one atomic step, and returns the new list. The key must hold an object value. A key with no value throws a 409 `ConditionalCheckFailed` that is not retriable. The items are checked against the schema of the field on their own, before the call.
 
 **Rationale:** A `get` and a `put` of the whole value lose an append when two callers write at the same time, and a `put` with `ifFieldEquals` on a version field turns the race into retries. DynamoDB has an atomic `list_append`, so the block exposes it. An `UpdateItem` on an absent key creates an item with the key and the one field. In a store with a schema, that item fails the schema, which a `put` never stores, so the call requires the value to exist. The schema is checked only at the field, because the AWS runtime does not read the stored value, and a check of the whole value would fail for every schema with another required field. A rule on the whole list (a maximum length) then applies to the items, not to the list that results. The method returns the new list and not the whole value: `UPDATED_NEW` gives the list, and a whole value would need `readValidation` and the expiry rules of a read, for a value that the caller did not ask to read. For that reason the list is returned as stored and typed as the input type, not the output type: a schema that transforms its input (a string to a number) would otherwise get a type that the value does not have. A general `update` with an expression language, and an upsert that creates a partial value, were considered and not chosen: the first leaks DynamoDB expressions into the API, and the second stores values that fail the schema.
+
+
+## Opt-in AWS Emulator integration tests
+
+`src/emulator.integration.test.ts` adds a small, optional integration layer for the AWS runtime. Unlike the deterministic SDK-stubbed `parity.test.ts`, it sends real SDK requests and checks responses from a running local [AWS Emulator](https://github.com/aws/aws-emulator). It does not replace the existing parity tests or real-AWS sandbox E2E tests, and it does not start an emulator or add one to CI.
+
+Start the emulator using the official [Linux](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html) or [container](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html) setup. For a container, publish its port only on `127.0.0.1`, and make the generated credential and certificate files available to the host as described in that guide. The host and container ports must match. Keep signature verification enabled; telemetry can be disabled with `--telemetry off`.
+
+With an emulator on port 9297, run from the repository root:
+
+```bash
+export BLOCKS_TEST_AWS_ENDPOINT=https://127.0.0.1:9297
+export AWS_CONFIG_FILE="$HOME/.aws/emulator/9297/config"
+export AWS_SHARED_CREDENTIALS_FILE="$HOME/.aws/emulator/9297/emulator_credentials"
+export NODE_EXTRA_CA_CERTS="$HOME/.aws/emulator/9297/ca.pem"
+npm run build
+node --test packages/bb-kv-store/dist/emulator.integration.test.js
+```
+
+The credential file is named **`emulator_credentials`**, not `credentials`. Set `NODE_EXTRA_CA_CERTS` before starting Node so that HTTPS verification remains enabled; do not use `NODE_TLS_REJECT_UNAUTHORIZED=0`. See the [SDK setup guide](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html).
+
+Without `BLOCKS_TEST_AWS_ENDPOINT`, the integration suite skips and does not create SDK clients or resolve credentials. The small endpoint-safety tests still run. An enabled suite rejects remote or non-HTTPS endpoints, parses the explicitly supplied emulator credential file without resolving an AWS profile, and confines SDK requests to that endpoint. Temporary environment settings are restored during teardown.
+
+The suite creates a uniquely named table with the string partition key `pk`, waits for it with `waitUntilTableExists`, and deletes it afterwards, waiting with `waitUntilTableNotExists`. Cases cover write/read, a conditional conflict, read-side expiry, an oversized item, OR-composed conditions, and deletion. For expiry, TTL cleanup is not enabled on the table: a raw, strongly consistent SDK read first confirms that the expired row still exists, then `KVStore.get()` must hide it. This tests the block's filter rather than the emulator's reaper.
+
+These tests do not establish AWS equivalence. IAM grants, production throttling and eventual-consistency behavior still need real-AWS validation; the HTTP emulator endpoint also does not validate the PostgreSQL wire data path used by DSQL. Consult the emulator release's fidelity results and known issues before attributing a failure to AWS Blocks. The documented whole-item versus serialized-value size difference remains outside this suite: its size case uses an unambiguously oversized 450 KiB value rather than the exact 400 KiB boundary.
+
+After testing, stop the emulator using the setup guide's teardown steps. Its resources are in memory; this suite does not deploy anything to AWS.
