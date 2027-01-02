@@ -12,11 +12,12 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import { AgentCoreRuntime } from './agentcore-runtime.cdk.js';
 import { mintedMantleRegion } from './mantle.js';
 import { agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig } from './types.js';
+import type { AgentConfig, ModelConfig } from './types.js';
 import { TURN_OUTCOME_EXPIRATION_DAYS, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
 import { BB_NAME } from './version.js';
 
 export { AgentErrors, InterruptError } from './errors.js';
+import { BedrockModels } from './models.js';
 export { BedrockModels, OllamaModels } from './models.js';
 export type { AgentBase, AgentTurnPayload } from './agent.js';
 export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig } from './types.js';
@@ -71,15 +72,21 @@ export class Agent extends BuildingBlockScope {
 		// injects the config location so the container loads the same app config as the handler
 		// (the session bucket/tables and Realtime publish are already granted to that role). Kept
 		// self-contained so it can later fold into a per-BB compute abstraction.
+		// The deployed candidates, defaulted exactly as the aws-runtime Agent defaults them
+		// (`model.deployed ?? BedrockModels.BALANCED`), so the grants below cover the models the
+		// loop can actually call.
+		const deployed = config?.model?.deployed ?? BedrockModels.BALANCED;
+		const deployedModels: ModelConfig[] = Array.isArray(deployed) ? deployed : [deployed];
+
 		new AgentCoreRuntime(this, 'runtime', {
 			agentFullId: this.fullId,
 			agentcoreAssetPath: config?.agentcoreAssetPath,
+			models: deployedModels,
+			scopeModelAccess: config?.scopeModelAccess === true,
 		});
 
 		// Bedrock evaluates `ModelConfig.guardrail` on each model call, which needs ApplyGuardrail on
 		// that guardrail. Granted per guardrail (never a wildcard) to the role the loop runs as.
-		const deployed = config?.model?.deployed;
-		const deployedModels = Array.isArray(deployed) ? deployed : deployed ? [deployed] : [];
 		const guardrailArns = [...new Set(
 			deployedModels
 				.flatMap((m) => (m.provider === 'bedrock' && m.guardrail ? [m.guardrail.identifier] : []))

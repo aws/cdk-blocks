@@ -248,6 +248,46 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 	 */
 	removalPolicy?: 'destroy' | 'retain';
 	/**
+	 * Scope the deployed agent's Bedrock grant to the models it is configured with.
+	 *
+	 * By default (`false`) the agent grants the stack's shared execution role `bedrock:InvokeModel`,
+	 * `bedrock:InvokeModelWithResponseStream`, `bedrock:GetFoundationModel`,
+	 * `bedrock:ListFoundationModels` and `bedrock:GetInferenceProfile` on every foundation model
+	 * and inference profile in every Region, and synth reports an info
+	 * (`@aws-cdk-blocks/bb-agent:ModelAccessNotScoped`).
+	 *
+	 * With `true`, those actions are granted only on the Bedrock models in `model.deployed`
+	 * (every fallback candidate; `BedrockModels.BALANCED` when it isn't set):
+	 * - a system-defined inference profile (`global.…`, `us.…`, `eu.…`, …): the profile in the
+	 *   stack's account and Region, plus the foundation model it routes to in every Region it can
+	 *   route to (including the Region-less foundation-model ARN a global profile is authorized
+	 *   against);
+	 * - a foundation model id or ARN: that model.
+	 *
+	 * A `modelId` that can't be scoped at synth (a token, an application inference profile, or a
+	 * provisioned, custom or imported model ARN) keeps the wildcard grant, and synth reports an
+	 * info (`@aws-cdk-blocks/bb-agent:ModelAccessScopeFallback`). The grant of all agents in a
+	 * backend is one statement, so one agent that doesn't opt in keeps the wildcard for all.
+	 *
+	 * **Trade-off:** the grant is on the shared execution role, which the app's handlers and
+	 * tools run as too. With `true`, code of your own that calls Bedrock directly through that
+	 * role can only invoke the agents' configured models; grant it other models yourself.
+	 *
+	 * @default false
+	 *
+	 * @example
+	 * ```ts
+	 * new Agent(scope, 'support', {
+	 *   systemPrompt: 'You are a support agent.',
+	 *   model: { deployed: [BedrockModels.FAST, BedrockModels.BALANCED] },
+	 *   scopeModelAccess: true,
+	 * });
+	 * ```
+	 *
+	 * Ignored by the mock and browser runtimes (no AWS resource).
+	 */
+	scopeModelAccess?: boolean;
+	/**
 	 * @internal Pre-built AgentCore code-asset directory to use instead of co-bundling the app
 	 * backend at synth. Set by unit tests and apps that pre-bundle; normal apps leave this unset
 	 * and the backend is co-bundled automatically. Ignored by the mock/browser runtimes.

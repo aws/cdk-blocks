@@ -141,7 +141,7 @@ const agent = new Agent(scope, 'agent', {
 
 The `bedrock` provider uses your configured AWS credentials. See [Strands quickstart](https://strandsagents.com/docs/user-guide/quickstart/typescript/#configuring-credentials) for setup instructions.
 
-The deployed agent's runtime role grants the Bedrock invoke permissions (`bedrock:InvokeModel`, `InvokeModelWithResponseStream`, `GetInferenceProfile`, and foundation-model/inference-profile reads), so the agent can call any model your account has access to.
+The deployed agent's runtime role grants the Bedrock invoke permissions (`bedrock:InvokeModel`, `InvokeModelWithResponseStream`, `GetInferenceProfile`, and foundation-model/inference-profile reads) on every foundation model and inference profile, so the agent can call any model your account has access to. Set `scopeModelAccess: true` on the Agent to grant only the models in `model.deployed`, fallback candidates included: an inference profile together with the foundation model it routes to, in every Region it can route to. See [Permissions](./README.md#permissions).
 
 Access to most serverless models in Amazon Bedrock is enabled for every account, provided the AWS Marketplace permissions described below are in place for models sold through AWS Marketplace (see [Access Amazon Bedrock foundation models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)).
 

@@ -254,7 +254,19 @@ The CDK class provisions:
   - **Trust:** the `bedrock-agentcore.amazonaws.com` assume-role statement, so the runtime can assume
     the shared role. Scoped by `aws:SourceAccount` + `aws:SourceArn` (AWS's recommended AgentCore trust
     policy). Added here — not in core — so a Realtime-only app never trusts AgentCore.
-  - **Bedrock:** `InvokeModel` + `InvokeModelWithResponseStream` on all foundation models and inference profiles
+  - **Bedrock:** `InvokeModel` + `InvokeModelWithResponseStream` (and the health check's `GetInferenceProfile` /
+    `GetFoundationModel`). By default on all foundation models and inference profiles (unchanged, so the
+    template of an app that doesn't opt in is the same; an info, `ModelAccessNotScoped`, says so). With
+    `scopeModelAccess: true`, on the Agent's deployed models only, every fallback candidate included (`bedrock-grant.ts`).
+    A system-defined inference profile needs the profile in this account and Region plus the foundation model it
+    routes to in every destination Region; a global profile is also authorized against the Region-less
+    `arn:aws:bedrock:::foundation-model/<model>`. One statement per backend root collects every Agent's models.
+    A model id that can't be scoped at synth (a token, an application inference profile, a provisioned/custom/
+    imported model ARN) keeps the wildcard (`foundation-model/*`, `inference-profile/*`) and gets an info annotation
+    (`ModelAccessScopeFallback`). The statement is added where the shared guard always added it (before
+    `InvokeAgentRuntime`), and a later Agent only adds missing resources, so one Agent that doesn't opt in keeps
+    the wildcard for the whole backend. Opt-in rather than default: the grant is on the shared role, so app code
+    that calls Bedrock directly through it, for another model, would lose access.
 - **Handler grant:** the shared role is granted `bedrock-agentcore:InvokeAgentRuntime` (wildcard runtime
   ARN, to avoid a role↔runtime dependency cycle) so the RPC handler can start the loop.
 
