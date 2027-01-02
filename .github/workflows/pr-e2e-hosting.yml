@@ -167,7 +167,7 @@ jobs:
       # API Gateway allows one REST API delete every 30 seconds per account,
       # and CloudFormation fails a REST API delete it can't make in about 4.5
       # minutes (DELETE_FAILED, 429 Too Many Requests). The legs' stacks hold
-      # 16 REST APIs (DefaultCompute/API, plus Cdn/SsrRestApi on the nextjs,
+      # 17 REST APIs (DefaultCompute/API, plus Cdn/SsrRestApi on the nextjs,
       # nuxt, nuxt-buffered and sveltekit legs), and other PRs' runs delete
       # theirs in the same accounts. So each leg uses the account
       # `account-offset` after the PR's own (see .github/actions/e2e-slot),
@@ -203,6 +203,15 @@ jobs:
             script: test:e2e:hosting-spa
             front-door: alb
             account-offset: 5
+          # The same SPA suite behind a bring-your-own door that routes at the
+          # app (`routing: 'app'`): an HTTP API whose default route is the app's
+          # entry function (no CloudFront), then the redeploy, which checks the
+          # entry's build cutover.
+          - framework: spa-app
+            app-dir: test-apps/hosting-spa
+            script: test:e2e:hosting-spa
+            front-door: app
+            account-offset: 8
           # Also runs the product's destroySandbox() in-job (see Destroy
           # sandbox below), the one leg that does.
           - framework: nextjs
