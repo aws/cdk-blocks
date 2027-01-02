@@ -17,8 +17,9 @@
  *
  * `tsx` resolves from the app first, so the app's own version runs as it did
  * from the npm scripts, then from `aws-cdk-blocks`, which depends on it.
- * The runners pass the same `tsx` loader to core's client-generation worker
- * through `BLOCKS_TSX_IMPORT`, so an app without its own `tsx` works there too.
+ * The runners pass the same `tsx` loader to core's client-generation worker and
+ * to the sandbox's CDK app through `BLOCKS_TSX_IMPORT`, so an app without its
+ * own `tsx` works there too.
  *
  * `tsx` compiles a file with the options of the `tsconfig.json` in the working
  * directory, and only when that config lists the file. A root that only lists
@@ -82,7 +83,7 @@ export function devCrashCode(state: string | undefined): number | undefined {
  */
 export const DEV_UNDER_WATCH_ENV = 'BLOCKS_DEV_UNDER_WATCH';
 
-/** The environment variable that names the `tsx` loader for core's client-generation worker. */
+/** The environment variable that names the `tsx` loader for core's client-generation worker and the sandbox's CDK app. */
 export const TSX_IMPORT_ENV = 'BLOCKS_TSX_IMPORT';
 
 /** The environment variable that names the `tsconfig.json` that `tsx` compiles the app's files with. */

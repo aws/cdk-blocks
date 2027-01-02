@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mergeRegistry } from '../common/index.js';
 
-/** The `--import` specifier of the `tsx` loader for the client-generation worker. Default: `tsx`. */
+/** The `--import` specifier of the `tsx` loader for the client-generation worker and the sandbox's CDK app. Default: `tsx`. */
 export const TSX_IMPORT_ENV = 'BLOCKS_TSX_IMPORT';
 
 /**
