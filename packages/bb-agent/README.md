@@ -43,7 +43,7 @@ const agent = new Agent(scope, id, config)
 |--------|---------|-------------|
 | `stream(message, options?)` | `Promise<AgentStreamResult>` | Submit a message. Returns immediately with `{ channelId, dispatchId, channel, complete }`. |
 | `resume(channelId, responses, options?)` | `Promise<void>` | Resume an interrupted agent with user responses. Chunks publish to the same channel. |
-| `createConversationId(userId)` | `Promise<string>` | Generate a new conversation ID (UUID). |
+| `createConversationId(userId)` | `Promise<string>` | Generate a new conversation ID (UUID). Throws `AgentErrors.InvalidUsage` for a `userId` that can't form the user's Realtime channel (see the `InvalidUsage` cases). |
 | `getConversation(id, { userId, limit? })` | `Promise<Message[]>` | Get messages in a conversation, oldest first. `{ limit }` returns only the most recent N, still oldest first; a `limit` of 0 or less returns `[]`, and a `limit` that isn't an integer throws `AgentErrors.InvalidUsage`. Empty unless `userId` owns the conversation. |
 | `listConversations(userId)` | `Promise<Conversation[]>` | List the conversations a user owns, newest-updated first. |
 | `deleteConversation(id, userId)` | `Promise<void>` | Delete a conversation and its session data. The final chunk each of its turns recorded for `complete()` is not deleted: it expires on its own (see [Headless Usage](#headless-usage-no-ui)). |
@@ -149,6 +149,7 @@ A `bedrock` model without a `modelId` and a model with an unknown `provider` fai
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `resume()` with nonempty `responses`. Empty `responses` are rejected first with `InterruptRequired`.
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `stream()` with a `conversationId` that isn't 1 to 256 characters of lowercase letters, digits, `-` and `_`. That mode uses the `conversationId` itself as the session id, and those are the characters and the length a session id may have on AWS. Checked before the turn is dispatched, locally and on AWS alike.
 - `stream()`, `resume()` or `getChannel()` is called with a `userId` that can't be encoded into a channel key (an unpaired surrogate), or with a `channelId` and `userId` that don't form a valid Realtime channel name (an empty, `.` or `..` segment, or a leading or trailing `/`).
+- `createConversationId()` is called with a `userId` that `stream()` would refuse for the conversation's default channel: `.`, `..`, or a string with an unpaired surrogate. It throws before the conversation record is written. `listConversations()` doesn't check the `userId`, so it still lists any record an earlier version wrote for such an id, and `deleteConversation()` still deletes it.
 - `chat.subscribe()` of `createChat` is called without a `channelId` before a conversation exists.
 
 ### Turns without an acknowledgement

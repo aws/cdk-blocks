@@ -273,6 +273,30 @@ describe('createConversationId', () => {
 		const id2 = await agent.createConversationId("test-user");
 		assert.notStrictEqual(id1, id2);
 	});
+
+	test('refuses a userId that stream() refuses, before writing a conversation record', async () => {
+		const agent = new Agent(new Scope(`test-create-userid-${Date.now()}`), 'a', { systemPrompt: 'test' });
+		// '.' and '..' can't form the user's Realtime channel, and a lone surrogate can't be encoded into it,
+		// so stream(), resume() and getChannel() refuse them; a conversation created for one could never be used.
+		for (const userId of ['.', '..', '\uD800']) {
+			await assert.rejects(
+				() => agent.createConversationId(userId),
+				(err: unknown) => isBlocksError(err, AgentErrors.InvalidUsage) && /Realtime channel/.test((err as Error).message),
+				`createConversationId(${JSON.stringify(userId)})`,
+			);
+			assert.deepStrictEqual(await agent.listConversations(userId), [], `a record was written for ${JSON.stringify(userId)}`);
+		}
+	});
+
+	test('accepts every userId stream() accepts', async () => {
+		const agent = new Agent(new Scope(`test-create-userid-ok-${Date.now()}`), 'a', { systemPrompt: 'test' });
+		for (const userId of ['a@b.com', '100%', 'a/b', '\u{1F600}', '   ', '...', 'auth0|abc.def']) {
+			const conversationId = await agent.createConversationId(userId);
+			const done = await (await agent.stream('hi', { conversationId, userId })).complete();
+			assert.strictEqual(done.type, 'done', `stream() for ${JSON.stringify(userId)}`);
+			assert.deepStrictEqual((await agent.listConversations(userId)).map((c) => c.conversationId), [conversationId]);
+		}
+	});
 });
 
 // ── mutual exclusivity: needsApproval + interrupt ──────────────────────────
@@ -1712,7 +1736,11 @@ describe('conversation ownership on write paths', () => {
 	test('resume() rejects an unscopable userId before persisting any approval', async () => {
 		const { agent } = approvalAgent('test-own-resume-unscopable');
 		const loneSurrogate = String.fromCharCode(0xd800);
-		const convId = await agent.createConversationId(loneSurrogate);
+		// createConversationId() refuses this userId now; a record written before it did is seeded directly.
+		const convId = crypto.randomUUID();
+		const now = Date.now();
+		const conversations = (agent as unknown as { conversations: { put(key: object, value: object): Promise<unknown> } }).conversations;
+		await conversations.put({ userId: loneSurrogate, conversationId: convId }, { name: convId, createdAt: now, updatedAt: now });
 		await assert.rejects(
 			() => agent.resume('chan-1', [{ interruptId: 'i-1', approved: true }], { conversationId: convId, userId: loneSurrogate }),
 			(err: any) => err.name === AgentErrors.InvalidUsage,

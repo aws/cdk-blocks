@@ -148,3 +148,33 @@ describe("sessionScope: 'user' — the session id is a hash, so any conversation
 		});
 	}
 });
+
+describe('createConversationId() — the userId must form the user\'s Realtime channel', () => {
+	const PERSISTENT: AgentConfig = { systemPrompt: 'test' };
+
+	/** One Agent's createConversationId(), with its conversations table replaced by a recorder. */
+	async function create(AgentClass: typeof MockAgent | typeof AwsAgent, userId: string): Promise<{ result: string; written: number }> {
+		const agent = new AgentClass(new Scope(uniqueId()), 'agent', PERSISTENT);
+		const written: unknown[] = [];
+		(agent as unknown as { conversations: unknown }).conversations = {
+			put: async (key: unknown) => {
+				written.push(key);
+			},
+		};
+		return { result: await settle(() => agent.createConversationId(userId)), written: written.length };
+	}
+
+	for (const userId of ['.', '..', '\uD800']) {
+		test(`both reject ${JSON.stringify(userId)} with InvalidUsage, before writing`, async () => {
+			assert.deepStrictEqual(await create(MockAgent, userId), { result: AgentErrors.InvalidUsage, written: 0 });
+			assert.deepStrictEqual(await create(AwsAgent, userId), { result: AgentErrors.InvalidUsage, written: 0 });
+		});
+	}
+
+	test('both accept a userId stream() accepts, and write one record', async () => {
+		for (const userId of ['a@b.com', '...', 'a/b']) {
+			assert.deepStrictEqual(await create(MockAgent, userId), { result: 'ok', written: 1 });
+			assert.deepStrictEqual(await create(AwsAgent, userId), { result: 'ok', written: 1 });
+		}
+	});
+});

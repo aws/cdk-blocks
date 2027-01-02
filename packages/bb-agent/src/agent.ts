@@ -1400,10 +1400,19 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		return result.data;
 	}
 
-	/** Generate a new conversation ID and create the conversation record. */
+	/**
+	 * Generate a new conversation ID and create the conversation record.
+	 *
+	 * Throws InvalidUsage, before writing the record, for a `userId` that can't form the user's Realtime
+	 * channel (`.`, `..`, or a string with an unpaired surrogate): stream(), resume() and getChannel()
+	 * refuse those, so a conversation created for one could never be used.
+	 */
 	async createConversationId(userId: string): Promise<string> {
 		if (!this.conversations) throw blocksAgentError(AgentErrors.PersistenceRequired, 'createConversationId() requires persistence. Set inferenceOnly: false (default).');
 		const conversationId = crypto.randomUUID();
+		// The same check stream() runs on the conversation's default channel (its id), so every userId
+		// stream() accepts is accepted here and no other.
+		this.chunksChannel(conversationId, userId);
 		const now = Date.now();
 		await this.conversations.put({ userId, conversationId }, { name: conversationId, createdAt: now, updatedAt: now });
 		return conversationId;
