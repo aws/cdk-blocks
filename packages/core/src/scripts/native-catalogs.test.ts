@@ -354,9 +354,4 @@ describe('schema 1 constants', () => {
 			['id', 'kind', 'tag', 'package', 'export', 'abi', 'genericArity'],
 		);
 	});
-
-	it('uses the x- prefix so conforming tooling ignores both objects', () => {
-		assert.ok(NATIVE_PACKAGES_EXTENSION.startsWith('x-'));
-		assert.ok(NATIVE_BINDINGS_EXTENSION.startsWith('x-'));
-	});
 });

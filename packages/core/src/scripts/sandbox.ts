@@ -592,8 +592,8 @@ export function sandboxFailureHint(
  *
  * That a group SIGTERM reaches the *nested* node dev server and runs its own
  * SIGTERM handler — the load-bearing assumption of the 6s budget — is verified
- * by the "group SIGTERM reaches a nested node child" integration test in
- * dev-server-supervisor.test.ts.
+ * by the `npm run dev` SIGTERM tests in packages/blocks/src/cli/context.test.ts,
+ * which signal the process group and check that the frontend stops too.
  */
 export async function stopSandboxProcesses(
   children: { cdkWatch: AwaitableChild; devServer: AwaitableChild },

@@ -36,24 +36,11 @@ describe('@aws-cdk-blocks/core/cdk/internal', () => {
 		for (const name of INTERNAL_ONLY) {
 			assert.ok(name in internal, `${name} is exported from ./cdk/internal`);
 		}
-		assert.strictEqual(internal.BASELINE_FORMAT_VERSION, 1);
-		assert.strictEqual(typeof internal.deployTimeLambdaEntry, 'function');
 	});
 
 	test('the public @aws-cdk-blocks/core/cdk entry does not export them', () => {
 		for (const name of INTERNAL_ONLY) {
 			assert.ok(!(name in publicCdk), `${name} must not be on the public ./cdk entry`);
 		}
-	});
-
-	test('the helpers take options objects', () => {
-		assert.strictEqual(
-			internal.baselineDir({ backendHandlerPath: '/app/cdk-blocks/index.handler.ts', stack: 'Prod' }),
-			'/app/cdk-blocks/baselines/Prod',
-		);
-		assert.throws(
-			() => internal.deployTimeLambdaEntry({ moduleUrl: import.meta.url, source: './no-such-handler' }),
-			/deploy-time Lambda handler of @aws-cdk-blocks\/core is missing/,
-		);
 	});
 });

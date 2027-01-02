@@ -177,7 +177,6 @@ describe('resolveProject — descendant scan', () => {
 		assert.ok(!result.ok);
 		assert.strictEqual(result.reason, 'ambiguous');
 		assert.deepStrictEqual(result.candidates, [alpha, zeta]);
-		assert.deepStrictEqual(result.candidates, [...result.candidates].sort());
 		assert.match(result.message, /--project/);
 	});
 

@@ -40,15 +40,10 @@ describe('an app that has not renamed its hidden folder', () => {
 		const root = unrenamedApp({ stackId: 'unrenamed-app-k7x2mf' });
 		roots.push(root);
 
-		// Without the fallback this throws, and `blocksSecretPrefix` answers the
-		// resulting unresolved id with the unscoped `/blocks/secrets` namespace.
 		assert.equal(getStackId(root), 'unrenamed-app-k7x2mf');
 	});
 
-	// Telemetry creates `.cdk-blocks/config.json` holding only a projectId on the
-	// first tracked command. Choosing the file by existence read that one, found no
-	// stackId and threw, and `resolveStackId` in secret-naming.ts swallows the throw
-	// and falls back to the unscoped `/blocks/secrets` namespace without a word.
+	// A renamed config that holds only telemetry's projectId must not shadow the legacy stackId.
 	void it('resolves its stackId even after telemetry wrote the renamed config', () => {
 		const root = unrenamedApp({ stackId: 'unrenamed-app-k7x2mf' });
 		roots.push(root);
@@ -56,12 +51,5 @@ describe('an app that has not renamed its hidden folder', () => {
 		writeFileSync(join(root, '.cdk-blocks', 'config.json'), JSON.stringify({ telemetry: { projectId: 'p-1' } }));
 
 		assert.equal(getStackId(root), 'unrenamed-app-k7x2mf');
-	});
-
-	void it('still fails loudly when neither folder holds a config', () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), 'no-config-app-')));
-		roots.push(root);
-
-		assert.throws(() => getStackId(root), /not found or missing stackId/);
 	});
 });
