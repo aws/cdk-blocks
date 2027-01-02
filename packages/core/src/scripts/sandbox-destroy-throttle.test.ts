@@ -691,7 +691,8 @@ describe('destroy call sites', () => {
 		regions.length = 0;
 		await deps.beforeAttempt?.();
 		assert.deepStrictEqual(calls, ['app-prod:0', 'app-prod-CfMonitoring-0a1b2c3d:0']);
-		assert.deepStrictEqual(regions, ['eu-west-1', 'us-east-1']);
+		// Then the id of each stack, read for the note after a successful delete, also in its own Region.
+		assert.deepStrictEqual(regions, ['eu-west-1', 'us-east-1', 'eu-west-1', 'us-east-1']);
 		assert.strictEqual(deps.successLabel, 'Production stack');
 	});
 
