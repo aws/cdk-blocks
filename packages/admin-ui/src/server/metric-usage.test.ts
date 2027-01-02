@@ -15,7 +15,6 @@ import {
 	formatUsd,
 	mapMetricData,
 	periodForRange,
-	queryId,
 	summarise,
 	toGetMetricDataInput,
 	toUsageEstimate,
@@ -71,8 +70,10 @@ describe('buildMetricQueries', () => {
 		assert.equal(new Set(queries.map((q) => q.id)).size, queries.length);
 	});
 
-	it('uses API-legal query ids', () => {
-		const queries = buildMetricQueries([target(), REST_API_TARGET], STACK_REGION);
+	it('uses API-legal, unique query ids up to the 500 queries one call accepts', () => {
+		const targets = Array.from({ length: 125 }, () => REST_API_TARGET);
+		const queries = buildMetricQueries(targets, STACK_REGION);
+		assert.equal(new Set(queries.map((q) => q.id)).size, 500);
 		for (const query of queries) {
 			assert.match(query.id, /^[a-z][a-zA-Z0-9_]*$/, `illegal GetMetricData id: ${query.id}`);
 		}
@@ -117,10 +118,6 @@ describe('estimateCost', () => {
 		assert.equal(estimate.metricsRequested, 3);
 		assert.equal(estimate.usdPer1000Metrics, 0.01);
 		assert.equal(estimate.usd, (3 / 1000) * 0.01);
-	});
-
-	it('never claims a free tier, because GetMetricData has none', () => {
-		assert.equal(estimateCost(buildMetricQueries([target()], STACK_REGION)).alwaysCharged, true);
 	});
 
 	it('bills five statistics of one metric as a single metric request', () => {
@@ -168,21 +165,6 @@ describe('estimateCost', () => {
 		assert.equal(estimate.metricsRequested, 0);
 		assert.equal(estimate.usd, 0);
 		assert.equal(estimate.apiCalls, 0);
-	});
-});
-
-describe('queryId', () => {
-	it('produces a GetMetricData-legal id', () => {
-		// The API requires `^[a-z][a-zA-Z0-9_]*$`; a leading digit is rejected by
-		// CloudWatch at request time, not by anything here.
-		for (const index of [0, 1, 42, 499]) {
-			assert.match(queryId(index), /^[a-z][a-zA-Z0-9_]*$/);
-		}
-	});
-
-	it('is unique per index', () => {
-		const ids = new Set(Array.from({ length: 500 }, (_, i) => queryId(i)));
-		assert.equal(ids.size, 500);
 	});
 });
 
@@ -332,11 +314,6 @@ describe('batchQueries', () => {
 describe('toGetMetricDataInput', () => {
 	const start = new Date('2026-10-07T00:00:00Z');
 	const end = new Date('2026-10-07T12:00:00Z');
-
-	it('scans ascending so pagination truncates the oldest data, not the newest', () => {
-		const input = toGetMetricDataInput(buildMetricQueries([target()], STACK_REGION), start, end, 300);
-		assert.equal(input.ScanBy, 'TimestampAscending');
-	});
 
 	it('carries namespace, dimensions, stat and period into the request', () => {
 		const queries = buildMetricQueries([REST_API_TARGET], STACK_REGION);

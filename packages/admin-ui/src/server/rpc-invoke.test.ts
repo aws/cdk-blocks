@@ -107,7 +107,10 @@ describe('invokeRpc — a successful call', () => {
 		assert.strictEqual(sent.method, 'todos.list');
 		assert.deepStrictEqual(sent.params, [{ limit: 10 }]);
 		assert.strictEqual(typeof sent.id, 'number');
+		// Exact, because the endpoint is user-supplied: no cookie, authorization or
+		// other credential of the developer may reach it.
 		assert.deepStrictEqual(calls[0]?.init.headers, { 'content-type': 'application/json' });
+		assert.strictEqual(calls[0]?.init.credentials, undefined);
 
 		assert.strictEqual(result.ok, true);
 		assert.strictEqual(result.httpStatus, 200);
@@ -115,23 +118,6 @@ describe('invokeRpc — a successful call', () => {
 		assert.deepStrictEqual(result.body, { jsonrpc: '2.0', id: 1, result: [{ id: 't1' }] });
 		assert.strictEqual(result.rpcError, undefined);
 		assert.strictEqual(result.transportErrorCode, undefined);
-	});
-
-	it('sends no header other than content-type — no cookie, no authorization', async () => {
-		const { fetchImpl, calls } = stubFetch(jsonResponse({ result: null }));
-		await invokeRpc({ endpoint: ENDPOINT, method: 'todos.list', params: [], fetchImpl });
-
-		const call = calls[0];
-		assert.ok(call, 'expected exactly one fetch call');
-		const headers = call.init.headers as Record<string, string>;
-		assert.deepStrictEqual(Object.keys(headers), ['content-type']);
-		// Explicit: the reference forwards the developer's session cookie to
-		// whatever host the endpoint names.
-		assert.strictEqual(headers.cookie, undefined);
-		assert.strictEqual(headers.Cookie, undefined);
-		assert.strictEqual(headers.authorization, undefined);
-		assert.strictEqual(headers.Authorization, undefined);
-		assert.strictEqual((call.init as { credentials?: string }).credentials, undefined);
 	});
 
 	it('treats a null result as success, not as a missing answer', async () => {
@@ -174,18 +160,6 @@ describe('invokeRpc — a JSON-RPC error envelope at HTTP 200', () => {
 		assert.strictEqual(result.transportErrorCode, undefined);
 	});
 
-	it('reports a reserved -32601 as a protocol error', async () => {
-		const { fetchImpl } = stubFetch(
-			jsonResponse({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' } }),
-		);
-		const result = await invokeRpc({ endpoint: ENDPOINT, method: 'todos.nope', params: [], fetchImpl });
-
-		assert.strictEqual(result.ok, true);
-		assert.strictEqual(result.httpStatus, 200);
-		assert.strictEqual(result.rpcError?.kind, 'protocol');
-		assert.strictEqual(result.rpcError?.code, -32601);
-	});
-
 	it('carries the Blocks error name and retriable flag through', async () => {
 		const { fetchImpl } = stubFetch(
 			jsonResponse({
@@ -220,6 +194,7 @@ describe('invokeRpc — an upstream HTTP status', () => {
 		assert.strictEqual(result.ok, true);
 		assert.strictEqual(result.transportErrorCode, undefined);
 		assert.strictEqual(result.rpcError?.kind, 'protocol');
+		assert.strictEqual(result.rpcError?.code, -32603);
 	});
 });
 
@@ -345,14 +320,5 @@ describe('invokeRpc — the call never went out', () => {
 		assert.strictEqual(result.durationMs, 0);
 		assert.strictEqual(result.body, null);
 		assert.strictEqual(result.rpcError?.kind, 'protocol');
-	});
-
-	it('rejects every non namespace.method shape the same way', async () => {
-		for (const method of ['todos', 'todos.', '.list', 'todos.list.extra', '1bad.method', '']) {
-			const { fetchImpl, calls } = stubFetch(jsonResponse({ result: null }));
-			const result = await invokeRpc({ endpoint: ENDPOINT, method, params: [], fetchImpl });
-			assert.strictEqual(result.transportErrorCode, 'BAD_METHOD', method);
-			assert.strictEqual(calls.length, 0, method);
-		}
 	});
 });

@@ -228,20 +228,10 @@ describe('per-stage separation', () => {
 		return found[0];
 	}
 
-	it('separates tables and functions: no dimension value is shared between stages', () => {
-		const keysOf = (targets: MetricTarget[], kind: string) =>
-			new Set(targets.filter((t) => t.kind === kind).map(targetKey));
-		for (const kind of ['table', 'function']) {
-			const overlap = [...keysOf(prod, kind)].filter((key) => keysOf(sandbox, kind).has(key));
-			assert.deepEqual(overlap, [], `${kind} dimensions must not be shared between stages`);
+	it('separates tables, functions and the websocket api: no dimension value is shared between stages', () => {
+		for (const type of ['AWS::DynamoDB::Table', 'AWS::Lambda::Function', 'AWS::ApiGatewayV2::Api']) {
+			assert.notEqual(targetKey(only(prod, type)), targetKey(only(sandbox, type)), type);
 		}
-	});
-
-	it('separates the websocket api, which is dimensioned by id', () => {
-		assert.notEqual(
-			targetKey(only(prod, 'AWS::ApiGatewayV2::Api')),
-			targetKey(only(sandbox, 'AWS::ApiGatewayV2::Api')),
-		);
 	});
 
 	it('CANNOT separate the REST api, and says so on the target', () => {

@@ -257,9 +257,7 @@ describe('LocalDataProvider', () => {
 				startedAt: '2026-08-18T10:00:00Z',
 				status: 'SUCCEEDED',
 				stackName: 'recorded-sandbox-stack',
-				// Deliberately a DIFFERENT region from the outputs file below. The
-				// recorded value is a re-derivation that can disagree with the region
-				// CDK deployed to, so nothing resolves a region from it any more.
+				// Deliberately not the region in the outputs file below: the recorded one is never used.
 				region: 'ap-southeast-2',
 			});
 			let requested: { stackName?: string; region?: string } = {};
@@ -859,7 +857,7 @@ describe('LocalDataProvider', () => {
 				stackName: 'my-app-prod',
 				region: 'eu-central-1',
 			}),
-			// The region now comes from production's own outputs document.
+			// The region comes from production's own outputs document.
 			'.cdk-blocks-sandbox/outputs.production.json': JSON.stringify({
 				'my-app-prod': { ApiUrl: 'https://abc.execute-api.eu-central-1.amazonaws.com/prod/' },
 			}),
@@ -996,7 +994,6 @@ describe('LocalDataProvider', () => {
 				received?.groups.map((g) => [g.id, g.blockFullId]),
 				[['my-app/todos', 'my-app-todos']],
 			);
-			// Region comes from the deploy record, not the ambient environment.
 			assert.strictEqual(received?.region, 'eu-central-1');
 			assert.strictEqual(result.dataSource, 'dynamodb');
 			assert.deepStrictEqual(result.keyFields, ['pk', 'sk']);
@@ -1048,7 +1045,7 @@ describe('LocalDataProvider', () => {
 			assert.match(result.dataError ?? '', /not deployed/i);
 		});
 
-		it('echoes stage, mode and blockFullId on the result', async () => {
+		it('echoes stage, mode and blockFullId, and reports awsContext only for cloud', async () => {
 			const local = await dataProvider({ root: makeProject({}), local: () => localPage }).readData({
 				stage: 'sandbox',
 				mode: 'local',
@@ -1064,20 +1061,7 @@ describe('LocalDataProvider', () => {
 				[cloud.stage, cloud.mode, cloud.blockFullId],
 				['production', 'cloud', 'my-app-todos'],
 			);
-		});
-
-		it('reports awsContext for cloud and omits it for local', async () => {
-			const local = await dataProvider({ root: makeProject({}), local: () => localPage }).readData({
-				stage: 'sandbox',
-				mode: 'local',
-				blockFullId: 'my-app-todos',
-			});
 			assert.strictEqual(local.awsContext, undefined, 'the local path touches no AWS');
-			const cloud = await dataProvider({ root: makeProject(deployed), cloud: async () => cloudPage }).readData({
-				stage: 'production',
-				mode: 'cloud',
-				blockFullId: 'my-app-todos',
-			});
 			assert.strictEqual(cloud.awsContext?.region, 'eu-central-1');
 			assert.strictEqual(cloud.awsContext?.regionSource, 'outputs');
 		});
@@ -1250,7 +1234,6 @@ describe('LocalDataProvider', () => {
 				received?.[0].groups.map((g) => [g.id, g.blockFullId]),
 				[['my-app/todos', 'my-app-todos']],
 			);
-			// Region comes from the deploy record, not the ambient environment.
 			assert.strictEqual(received?.[0].region, 'eu-central-1');
 			assert.strictEqual(received?.[2], 'edit');
 			assert.strictEqual(result.ok, true);
@@ -1378,11 +1361,8 @@ describe('LocalDataProvider', () => {
 				writeMode: 'create',
 				item: written,
 			});
-			// The classified cause is forwarded, not dropped. Originally this asserted
-			// the opposite, on the grounds that `message` carried the detail — but a
-			// message is not machine-readable, so an IAM denial and a dropped table
-			// arrived at the browser indistinguishable from each other in cloud mode
-			// while the local path reported both precisely.
+			// Forwarded, not dropped: `message` is not machine-readable, so without the
+			// code the browser cannot tell an IAM denial from a dropped table.
 			assert.deepStrictEqual(cloud, {
 				ok: false,
 				message: 'The table for that block is not in the production stack.',
@@ -1590,6 +1570,8 @@ describe('LocalDataProvider', () => {
 			// would claim a request that never happened.
 			assert.strictEqual(result.endpoint, '');
 			assert.strictEqual(result.body, 'Stage "production" is not deployed, so it has no RPC endpoint yet.');
+			assert.strictEqual(result.stage, 'production');
+			assert.strictEqual(result.mode, 'cloud');
 		});
 
 		it('echoes stage and mode back on the success path', async () => {
@@ -1601,18 +1583,6 @@ describe('LocalDataProvider', () => {
 
 			assert.strictEqual(result.stage, 'sandbox');
 			assert.strictEqual(result.mode, 'local');
-		});
-
-		it('echoes stage and mode back on the failure path too', async () => {
-			// The environment a failed call was aimed at is the whole question a
-			// user asks of a failure, so it must survive the failure path.
-			const result = await rpcProvider({
-				root: makeProject({}),
-				resolve: async () => ({ ok: false, code: 'NO_ENDPOINT', message: 'no endpoint' }),
-			}).invokeRpc({ stage: 'production', mode: 'cloud', method: 'todos-api.list', params: [] });
-
-			assert.strictEqual(result.stage, 'production');
-			assert.strictEqual(result.mode, 'cloud');
 		});
 
 		it('reports an upstream 401 as a result, not as a rejection', async () => {

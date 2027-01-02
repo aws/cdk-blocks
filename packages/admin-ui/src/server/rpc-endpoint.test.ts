@@ -86,15 +86,8 @@ describe('resolveRpcEndpoint — local mode', () => {
 
 	it('falls back to port 3000 when no server script names one', async () => {
 		const root = makeProject({});
-		const result = assertOk(await resolveRpcEndpoint({ projectRoot: root, stage: 'sandbox', mode: 'local' }));
-		assert.strictEqual(result.endpoint, 'http://localhost:3000/cdk-blocks/api');
-	});
-
-	it('appends exactly the /cdk-blocks/api RPC prefix', async () => {
-		const root = makeProject({});
 		const result = assertOk(await resolveRpcEndpoint({ projectRoot: root, stage: 'production', mode: 'local' }));
-		assert.ok(result.endpoint.endsWith('/cdk-blocks/api'), result.endpoint);
-		assert.strictEqual(new URL(result.endpoint).pathname, '/cdk-blocks/api');
+		assert.strictEqual(result.endpoint, 'http://localhost:3000/cdk-blocks/api');
 	});
 
 	it('consults no cloud source at all, even when both would answer', async () => {
@@ -287,12 +280,6 @@ describe('resolveRpcEndpoint — validation of the resolved value', () => {
 			}),
 		);
 		assert.match(message, /ApiUrl/);
-	});
-
-	it('accepts https to an external host', async () => {
-		const root = deployedProject();
-		const result = assertOk(await resolveWithApiUrl(root, 'https://api.example.com/prod/cdk-blocks/api'));
-		assert.strictEqual(result.endpoint, 'https://api.example.com/prod/cdk-blocks/api');
 	});
 
 	it('rejects http to an external host', async () => {

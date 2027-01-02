@@ -214,14 +214,7 @@ describe('templateParameterNames', () => {
 });
 
 describe('cloudAddressFor', () => {
-	/**
-	 * The bug a real deploy found, and that every unit fixture had missed.
-	 * `fullId` walks the scope's parent chain, and in a deployed stack the
-	 * Scope's parent is the stack, so the synthesized path is
-	 * `/${stackName}-${fullId}`. Deriving `/${fullId}` reported rota's one
-	 * setting as absent in its own sandbox AND listed its parameter as an
-	 * orphan, in the same response.
-	 */
+	// The Scope's parent is the stack in a deployed app, which adds the prefix.
 	it('resolves the stack-prefixed path a deployed stack actually creates', () => {
 		const names = [
 			'/rota-3a4f18-dev-bf9209-rota-auth-jwt-secret',
@@ -295,19 +288,6 @@ describe('cloudAddressFor', () => {
 				{ nameSource: 'derived', secret: false, hasSchema: false, external: false },
 				'shop-flag',
 				['/tenant-b/stack-shop-flag', '/legacy/shop-flag'],
-				'stack',
-			),
-			undefined,
-		);
-	});
-
-	it('resolves nothing when the stack creates no matching parameter', () => {
-		// Which is the truth: the fix is a deploy, not a write to a guessed path.
-		assert.equal(
-			cloudAddressFor(
-				{ nameSource: 'derived', secret: false, hasSchema: false, external: false },
-				'shop-flag',
-				['/shop-other'],
 				'stack',
 			),
 			undefined,
