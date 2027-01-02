@@ -598,6 +598,106 @@ describe('AWS scan', () => {
 	});
 });
 
+// ── Pages of expired items ──────────────────────────────────────────────────
+
+describe('AWS reads with a limit pass the expired items that DynamoDB has not deleted yet', () => {
+	const options = {
+		schema: z.object({ pk: z.string(), sk: z.number(), n: z.string() }),
+		key: { partitionKey: 'pk', sortKey: 'sk' },
+		indexes: { byN: { partitionKey: 'n', sortKey: 'sk' } },
+	};
+	const where = { pk: { equals: 'p' } };
+	type Page = AsyncIterable<{ key: { sk: number } }> & { cursor: string | undefined };
+	type Paged = {
+		query(options: { index?: string; where: object; limit: number }): Page;
+		scan(options: { limit: number; includeExpired?: boolean }): Page;
+	};
+	const reads: Record<string, (store: Paged, limit: number) => Page> = {
+		query: (store, limit) => store.query({ where, limit }),
+		'index query': (store, limit) => store.query({ index: 'byN', where: { n: { equals: 'a' } }, limit }),
+		scan: (store, limit) => store.scan({ limit }),
+	};
+
+	/**
+	 * A store over one partition of items, `expired(sk)` or live, that pages by
+	 * `Limit` and `ExclusiveStartKey` as DynamoDB does. `pageSize` is the most
+	 * items of one page, as the 1 MB page size of DynamoDB gives for large items.
+	 */
+	function pagedStore(size: number, expired: (sk: number) => boolean, pageSize = size) {
+		const items = Array.from({ length: size }, (_, sk) => ({
+			pk: 'p',
+			sk,
+			n: 'a',
+			...(expired(sk) ? { _bkv_ttl: 1 } : {}),
+		}));
+		const { store, sent } = awsStore('t', options, ({ input }) => {
+			const from = input.ExclusiveStartKey ? input.ExclusiveStartKey.sk + 1 : 0;
+			const page = items.slice(from, from + Math.min(input.Limit, pageSize));
+			const end = from + page.length;
+			return { Items: page, LastEvaluatedKey: end < size ? { pk: 'p', sk: end - 1, n: 'a' } : undefined };
+		});
+		return { store: store as Paged, limits: () => sent.map((command): number => command.input.Limit) };
+	}
+
+	for (const [name, read] of Object.entries(reads)) {
+		test(`${name}: the number of calls does not grow in proportion to the expired items`, async () => {
+			for (const limit of [1, 20]) {
+				const { store, limits } = pagedStore(10_000 + 50, (sk) => sk < 10_000);
+				const results = read(store, limit);
+				const entries = await Array.fromAsync(results);
+				assert.deepEqual(
+					entries.map((e) => e.key.sk),
+					Array.from({ length: limit }, (_, i) => 10_000 + i),
+				);
+				assert.ok(limits().length <= 25, `limit ${limit}: ${limits().length} calls`);
+				// The cursor is the last entry returned, also when the page read past it.
+				assert.ok(results.cursor);
+				const cursor = JSON.parse(Buffer.from(results.cursor, 'base64url').toString());
+				assert.equal(cursor.key.sk, 10_000 + limit - 1);
+			}
+		});
+	}
+
+	test('a read asks for fewer than twice the items up to its last entry', async () => {
+		for (const limit of [1, 7, 100]) {
+			for (const expired of [1, 3, 64, 65, 1000, 5000, 40_000]) {
+				const { store, limits } = pagedStore(expired + 5000, (sk) => sk < expired);
+				await Array.fromAsync(store.query({ where, limit }));
+				const needed = expired + limit;
+				const asked = limits().reduce((total, n) => total + n, 0);
+				assert.ok(asked < 2 * needed, `limit ${limit} after ${expired} expired items asked for ${asked} items`);
+			}
+		}
+	});
+
+	test('expired items among live ones do not make a page ask for more than the entries still missing', async () => {
+		const none = pagedStore(1000, () => false);
+		assert.equal((await Array.fromAsync(none.store.query({ where, limit: 100 }))).length, 100);
+		assert.deepEqual(none.limits(), [100]);
+
+		const scattered = pagedStore(1000, (sk) => sk % 2 === 1);
+		assert.equal((await Array.fromAsync(scattered.store.query({ where, limit: 100 }))).length, 100);
+		assert.deepEqual(scattered.limits(), [100, 50, 25, 12, 6, 3, 2, 1]);
+
+		// Two pages of expired items, then one with the live item 30: the next asks for the 9 entries still missing.
+		const afterRun = pagedStore(1000, (sk) => sk !== 30);
+		assert.equal((await Array.fromAsync(afterRun.store.query({ where, limit: 10 }))).length, 1);
+		assert.deepEqual(afterRun.limits().slice(0, 5), [10, 20, 40, 9, 18]);
+	});
+
+	test('a page that DynamoDB cut at its size does not make the next one larger', async () => {
+		const { store, limits } = pagedStore(500, () => true, 50);
+		assert.deepEqual(await Array.fromAsync(store.query({ where, limit: 100 })), []);
+		assert.deepEqual(limits(), Array(10).fill(100));
+	});
+
+	test('a scan with includeExpired asks for exactly the entries still missing', async () => {
+		const { store, limits } = pagedStore(1000, () => true);
+		assert.equal((await Array.fromAsync(store.scan({ limit: 30, includeExpired: true }))).length, 30);
+		assert.deepEqual(limits(), [30]);
+	});
+});
+
 // ── Batches ─────────────────────────────────────────────────────────────────
 
 describe('AWS batch calls retry unprocessed entries', () => {

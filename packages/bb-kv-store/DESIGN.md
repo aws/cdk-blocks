@@ -110,6 +110,26 @@ Any failure is `InvalidQueryException`. The mock encodes the same cursor for the
 
 On AWS the block follows `LastEvaluatedKey` until `limit` entries have been yielded or the read ends. Expired items are skipped and do not count. The cursor is computed from the last yielded item, not from `LastEvaluatedKey`, so a page that stops in the middle of a DynamoDB page resumes at the right item. DynamoDB can return a `LastEvaluatedKey` after the last item when `Limit` is met exactly. The next page is then empty with no cursor. The mock does the same. It returns a cursor whenever `limit` was reached, whether or not more items exist.
 
+A page of a read with a `limit` asks DynamoDB for the entries still missing, so a read that meets no expired item reads exactly the items it returns. A run of expired items that DynamoDB has not deleted yet would make that one call for every `limit` of them. So after a page with no live item, the next page asks for twice as many. 10,000 expired items before the first live one take 9 calls with `limit: 20`, not 501. Three rules bound what the read pays for:
+
+- A page with a live item ends the growth: the next page asks for the entries still missing again. So expired items scattered among live ones do not make the read ask for more.
+- The items read after the last entry are never more than the items of the pages with no live item just before its page. A read with `limit: 1` that meets one expired item asks for two items next.
+- One DynamoDB page is at most 1 MB, which is 128 read units for an eventually consistent read. A page cut at that size does not grow the next request.
+
+For small items the larger pages cost less, because DynamoDB rounds each call up to 4 KB: 1,000 calls that read one small item each cost 500 read units, and one call that reads the same 1,000 items of 130 bytes costs 16.
+
+The larger pages can also cost more. The second rule counts items, not bytes, so when small expired items come before large live ones, the last page can read far more bytes than the read needs. This was measured in an in-memory stand-in for DynamoDB, not on DynamoDB. The factor compares with pages that ask only for the entries still missing:
+
+| Read | Calls | Read units |
+|---|---|---|
+| `limit: 1`, 15 expired items of 4,000 bytes, live items of 60 KB | 16 → 5 | 15 → 127.5 (8.5 times) |
+| `limit: 20`, 300 expired items of 200 bytes, live items of 3 KB | 16 → 5 | 15 → 127.5 (8.5 times) |
+| `limit: 20`, 60 expired items of 200 bytes, live items of 8 KB | 4 → 3 | 21.5 → 81.5 (3.8 times) |
+
+8.5 is the highest factor among the combinations measured, not a proven maximum. With expired and live items of one size, the highest was 2.0. The block accepts this cost for the fewer calls.
+
+An entry shows the item as it was when its page was read, and its expiry is checked at that moment, once for the page. A consumer that works between entries can therefore get an entry that was deleted, changed, or expired after that. With a `limit`, an entry waits behind at most `limit - 1` others. The block does not check the expiry again when it hands out an entry: the page still holds the old expiry of an item that was renewed after the page was read, so the check would leave out a live entry with no sign of it. A consumer that needs the check has `expiresAt` in the entry.
+
 The mock sorts a query by the sort key and breaks ties on the base-table key. So an index whose sort key is not unique has a deterministic order, and that order matches the order observed on DynamoDB. `order: 'desc'` reverses the whole order, ties included. A scan is ordered by the base key so a cursor resumes at the same position after a restart. String comparisons use DynamoDB's UTF-8 byte order, so a non-ASCII key sorts and matches a range condition the same way on both.
 
 ## Indexes

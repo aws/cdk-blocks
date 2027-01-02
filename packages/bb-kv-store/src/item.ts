@@ -1529,6 +1529,14 @@ export interface ReadWindow {
  * results read page after page until `limit` entries have been yielded or the
  * read reaches the end, hiding expired items. The cursor of the results is the
  * position after the last entry yielded when the read stopped at `limit`.
+ *
+ * A page of a read with a `limit` asks for the entries still missing. After a
+ * page with no live item, the next page asks for twice as many, so a run of
+ * expired items takes few calls. A page with a live item ends the growth, so
+ * expired items scattered among live ones do not make the read ask for more.
+ * The items read after the last entry are never more than the items of the
+ * pages with no live item just before its page, and fit in one DynamoDB page
+ * (1 MB).
  */
 export function requestResults<E>(
 	model: KeyModel,
@@ -1541,13 +1549,19 @@ export function requestResults<E>(
 		async function* () {
 			let exclusiveStartKey: Record<string, unknown> | undefined = window.startKey;
 			let count = 0;
+			let growth = 1;
 			do {
-				const result = await send(exclusiveStartKey, limit === undefined ? undefined : limit - count);
+				const asked = limit === undefined ? undefined : (limit - count) * growth;
+				const result = await send(exclusiveStartKey, asked);
 				const items = (result.Items ?? []) as Item[];
 				// One page of DynamoDB items becomes one page of live items; the
 				// clock is read once for the page.
 				const live = window.includeExpired ? items : liveItems(model, items);
 				count += live.length;
+				// A page shorter than asked for was cut at 1 MB: a larger request would
+				// return no more, and only add to what a later page can read too far.
+				if (live.length > 0) growth = 1;
+				else if (items.length === asked) growth *= 2;
 				yield live;
 				exclusiveStartKey = result.LastEvaluatedKey;
 			} while (exclusiveStartKey && (limit === undefined || count < limit));
