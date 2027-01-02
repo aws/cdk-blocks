@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { spawn } from './spawn.js';
 import { sveltekitAdapter } from './sveltekit.js';
-import { unresolvedServerImports, withViteBundlePreload } from './sveltekit-server-deps.js';
+import { unresolvedServerImports, unshippedNativePackages, withViteBundlePreload } from './sveltekit-server-deps.js';
 import { withBuildProfile } from './shared/build_profile.js';
 
 /** A project with SvelteKit 2 + adapter-node "installed" and an adapter-node `build/` tree. */
@@ -806,4 +806,58 @@ void describe('unresolvedServerImports', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+void describe('unshippedNativePackages', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sveltekit-native-'));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const HEAD = "import { createRequire } from 'node:module';\nconst __require = createRequire(import.meta.url);\nconst require$2 = __require;\n";
+  /** A loader that tries one binary per platform and throws when none loads, as sharp does. */
+  const PER_PLATFORM =
+    'let addon;\n' +
+    "try { addon = require$2('@img/sharp-linux-x64/sharp.node'); } catch {}\n" +
+    "if (!addon) try { addon = require$2('@img/sharp-linux-arm64/sharp.node'); } catch {}\n" +
+    "if (!addon) throw new Error('no binary');\n";
+  const LIBSQL = "const target = 'linux-arm64-gnu';\n__require(`@libsql/${target}`);\n";
+  const found = (source: string): string[] => {
+    fs.writeFileSync(path.join(dir, 'index.js'), HEAD + source);
+    return [...unshippedNativePackages(dir).keys()];
+  };
+  const ship = (name: string, file: string): void => {
+    fs.mkdirSync(path.join(dir, 'node_modules', name), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'node_modules', name, file), '');
+  };
+
+  void it('finds a package name completed at runtime, and binaries tried per platform', () => {
+    assert.deepEqual(found(LIBSQL + PER_PLATFORM), ['@libsql/*', '@img/*']);
+  });
+
+  for (const load of ['(/* @__PURE__ */ __require())', 'createRequire(import.meta.url)']) {
+    void it(`finds a package that Vite 8 loads through ${load}`, () => {
+      assert.deepEqual(found(`const target = 'linux-arm64-gnu';\n${load}(\`@libsql/\${target}\`);\n`), ['@libsql/*']);
+    });
+  }
+
+  void it('accepts them when build/node_modules has the packages that the loads name', () => {
+    ship('@libsql/linux-arm64-gnu', 'index.node');
+    ship('@img/sharp-linux-arm64', 'sharp.node');
+    assert.deepEqual(found(LIBSQL + PER_PLATFORM), []);
+  });
+
+  for (const [what, source] of [
+    ['a computed name in a try', 'let a; try { a = __require(`@scope/${process.arch}`); } catch { a = null; }\n'],
+    ['an accelerator with a relative path and a fallback', "let a; try { a = __require('./build/Release/addon.node'); } catch { a = {}; }\n"],
+    ['a file inside a known package, chosen at runtime', 'export const load = (x) => __require(`moment/locale/${x}`);\n'],
+    ['a plugin loader', 'export const load = (x) => __require(`eslint-plugin-${x}`);\n'],
+    ['a relative computed path', 'export const load = (x) => __require(`./dialects/${x}`);\n'],
+    ['a name in a variable', 'export const load = (x) => __require(x);\n'],
+    ['a call of what a bundled CommonJS module exports', 'export const log = (x) => require_debug()(`@scope/${x}`);\n'],
+  ] as const) {
+    void it(`does not report ${what}`, () => assert.deepEqual(found(source), []));
+  }
 });

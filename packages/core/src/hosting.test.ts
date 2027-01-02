@@ -4762,21 +4762,21 @@ describe('Hosting — unsupported framework version', () => {
   const BUILD = `node -e "const f=require('fs');f.writeFileSync('built.txt','1');f.mkdirSync('build',{recursive:true})"`;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-hosting-kit3-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-hosting-kit4-'));
     fs.writeFileSync(
       path.join(tmpDir, 'package.json'),
-      JSON.stringify({ name: 'kit3', devDependencies: { '@sveltejs/kit': '^3.2.0' } }),
+      JSON.stringify({ name: 'kit4', devDependencies: { '@sveltejs/kit': '^4.0.0' } }),
     );
     const kitDir = path.join(tmpDir, 'node_modules', '@sveltejs', 'kit');
     fs.mkdirSync(kitDir, { recursive: true });
-    fs.writeFileSync(path.join(kitDir, 'package.json'), JSON.stringify({ name: '@sveltejs/kit', version: '3.3.1' }));
+    fs.writeFileSync(path.join(kitDir, 'package.json'), JSON.stringify({ name: '@sveltejs/kit', version: '4.0.1' }));
   });
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('refuses SvelteKit 3 before running buildCommand', () => {
-    const stack = new Stack(new App(), 'Kit3Stack');
+  it('refuses SvelteKit 4 before running buildCommand', () => {
+    const stack = new Stack(new App(), 'Kit4Stack');
     assert.throws(
       () =>
         new Hosting(stack, 'Hosting', {
@@ -4795,11 +4795,11 @@ describe('Hosting — unsupported framework version', () => {
     assert.ok(!fs.existsSync(path.join(tmpDir, 'built.txt')), 'buildCommand should not run');
   });
 
-  it('refuses a detected SvelteKit 3 project the same way', () => {
-    const stack = new Stack(new App(), 'Kit3DetectStack');
+  it('refuses a detected SvelteKit 4 project the same way', () => {
+    const stack = new Stack(new App(), 'Kit4DetectStack');
     assert.throws(
       () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, buildCommand: BUILD }),
-      /UnsupportedSvelteKitVersionError|SvelteKit 3\.3\.1/,
+      /UnsupportedSvelteKitVersionError|SvelteKit version 4\.0\.1/,
     );
     assert.ok(!fs.existsSync(path.join(tmpDir, 'built.txt')), 'buildCommand should not run');
   });

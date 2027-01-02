@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * SvelteKit adapter — works for any SvelteKit 2 project.
+ * SvelteKit adapter — works for any SvelteKit 2 or 3 project.
  *
  * SvelteKit ships no AWS target of its own, but its official
  * `@sveltejs/adapter-node` emits a standard Node HTTP server (`node build`)
@@ -15,12 +15,18 @@
  * The L3 construct never knows the project is SvelteKit — it sees an
  * `http-server` compute resource, route patterns, and a static-assets dir.
  *
- * Transparent build: SvelteKit has no `--config` build flag (unlike Astro), so
+ * Transparent build, SvelteKit 2: SvelteKit has no `--config` build flag (unlike Astro), so
  * when the user hasn't wired `@sveltejs/adapter-node` themselves the adapter
  * temporarily swaps `svelte.config.js` for a bridged config that imports the
  * user's original and force-sets `kit.adapter = node({ out: 'build' })`, builds,
  * then restores the original in a `finally`. When the user already configured
  * `@sveltejs/adapter-node`, the bridge is skipped and the build runs as-is.
+ *
+ * Transparent build, SvelteKit 3: the config is an argument of `sveltekit()` in
+ * the app's Vite config, so nothing is swapped. The bridge config described
+ * below sets adapter-node on the loaded config, when the app has no adapter or
+ * the `@sveltejs/adapter-auto` that `sv create` scaffolds (it only stands for
+ * "not chosen yet", and adapts to nothing outside a few hosts' CI).
  *
  * Server dependencies: the server function's bundle is `build/`, without the
  * app's `node_modules`. adapter-node leaves every package in the app's
@@ -46,7 +52,13 @@ import { spawn } from './spawn.js';
 import { appBuildEnv } from './shared/app_build_env.js';
 import { normalizeBasePath } from './shared/basepath.js';
 import { warnIfVercelCron } from './shared/feature_warnings.js';
-import { unresolvedServerImports, withViteBundlePreload } from './sveltekit-server-deps.js';
+import {
+  unresolvedServerImports,
+  unshippedNativePackages,
+  withSvelteKit3Preload,
+  withViteBundlePreload,
+} from './sveltekit-server-deps.js';
+import { readSvelteKitViteConfig, type SvelteKitViteConfig } from './sveltekit-vite-config.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import fg from 'fast-glob';
@@ -90,11 +102,10 @@ const DEFAULT_BODY_SIZE_LIMIT_BYTES = 20 * 1024 * 1024;
 /** SSR Lambda port (the adapter-node server reads `PORT`; LWA sets it too). */
 const SVELTEKIT_SERVER_PORT = 3000;
 
-/** Pinned to match SvelteKit 2's peer-dep. Bump in lockstep on adapter majors. */
-const ADAPTER_NODE_PIN = '@sveltejs/adapter-node@^5';
+/** The `@sveltejs/adapter-node` range for each verified SvelteKit major; also drives the install skip. */
+const ADAPTER_NODE_RANGE = { 2: '^5', 3: '^6' } as const;
 
-/** Version range the pinned adapter-node satisfies; drives the install skip. */
-const ADAPTER_NODE_RANGE = '^5';
+type SvelteKitMajor = keyof typeof ADAPTER_NODE_RANGE;
 
 /**
  * Verified SvelteKit version range. Exported for the X.1 cross-adapter
@@ -108,7 +119,7 @@ const ADAPTER_NODE_RANGE = '^5';
  * separately by `assertSvelteKitVersion`. Bump the upper bound only after
  * confirming a new major actually works.
  */
-export const VERIFIED_SVELTEKIT_RANGE = '>=2.0.0 <3.0.0';
+export const VERIFIED_SVELTEKIT_RANGE = '>=2.0.0 <4.0.0';
 
 /**
  * Lambda Web Adapter exec wrapper. The LWA's `/opt/bootstrap` runs `$_HANDLER`
@@ -152,9 +163,12 @@ export const sveltekitAdapter = (
   const skipBuild = shouldSkipBuild(options.skipBuild, () => fs.existsSync(path.join(projectDir, 'build')));
   const bodySizeLimit = options.bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES;
 
-  assertSvelteKitVersion(projectDir);
+  const major = assertSvelteKitVersion(projectDir);
+  let kit3: SvelteKitViteConfig | undefined;
 
-  if (!skipBuild) {
+  if (major === 3) {
+    kit3 = skipBuild ? loadSvelteKit3Config(projectDir) : buildSvelteKit3(projectDir, buildCommand);
+  } else if (!skipBuild) {
     // Refuse to run when the user has wired an adapter that ISN'T
     // adapter-node (e.g. adapter-cloudflare, adapter-static, adapter-auto).
     // Silently swapping it for adapter-node would discard a deliberate
@@ -176,15 +190,26 @@ export const sveltekitAdapter = (
       );
     }
     try {
-      runSvelteKitBuild(projectDir, buildCommand);
+      runSvelteKitBuild(projectDir, buildCommand, withViteBundlePreload);
     } finally {
       cleanupBridge?.();
     }
   }
 
+  const config: SvelteConfigShape = kit3
+    ? { kit: { appDir: kit3.appDir, paths: { base: kit3.base } } }
+    : loadSvelteConfig(projectDir);
+  const appDir = readAppDir(config);
+  const basePath = normalizeBasePath(readBasePath(config));
+
+  // adapter-node nests both trees under `paths.base`, which the front doors
+  // strip before they look a file up. A build that a destroy reuses can be
+  // older than the base in the config.
+  const isDestroy = buildProfile().reuseBuild === 'if-present';
   const buildDir = path.join(projectDir, 'build');
-  const clientDir = path.join(buildDir, 'client');
-  const prerenderedDir = path.join(buildDir, 'prerendered');
+  const nestedIn = isDestroy && !fs.existsSync(path.join(buildDir, 'client', basePath ?? '')) ? '' : (basePath ?? '');
+  const clientDir = path.join(buildDir, 'client', nestedIn);
+  const prerenderedDir = path.join(buildDir, 'prerendered', nestedIn);
   const serverEntry = path.join(buildDir, 'index.js');
 
   if (!fs.existsSync(serverEntry)) {
@@ -210,15 +235,11 @@ export const sveltekitAdapter = (
   // the server on its first request, after a deploy that reports success. A
   // destroy (`reuseBuild: 'if-present'`) deploys no server, so a stale build/
   // must not stand in the way of deleting the stack.
-  if (buildProfile().reuseBuild !== 'if-present') assertServerDependenciesBundled(buildDir);
+  if (!isDestroy) assertServerDependenciesBundled(buildDir, major);
 
   // Warn (don't fail) when a vercel.json declares crons — parity with the
   // other adapters; the hosting architecture wires no scheduler.
   warnIfVercelCron(projectDir);
-
-  const config = loadSvelteConfig(projectDir);
-  const appDir = readAppDir(config);
-  const basePath = normalizeBasePath(readBasePath(config));
 
   // Merge prerendered pages into the S3-served client dir so every static
   // object lives under one uploaded directory. adapter-node keeps its own copy
@@ -228,8 +249,10 @@ export const sveltekitAdapter = (
   // adapter-node's `precompress` defaults to true → it writes `.gz`/`.br`
   // siblings. Strip them: CloudFront re-compresses on the edge based on
   // Accept-Encoding, and shipping the pre-compressed copies bypasses that
-  // negotiation. Same rationale as the Astro/Nitro adapters.
-  prunePreCompressedAssets(clientDir);
+  // negotiation. Same rationale as the Astro/Nitro adapters. adapter-node 6
+  // opens the compressed files it listed at build time, so removing them would
+  // break its responses; the bridge keeps it from writing any.
+  if (!kit3) prunePreCompressedAssets(clientDir);
 
   // LWA runs `run.sh`, which execs `node index.js` from the bundle root.
   writeRunShWrapper(buildDir);
@@ -241,6 +264,12 @@ export const sveltekitAdapter = (
     appDir,
     bodySizeLimit,
   });
+  // The server renders these from its environment; the build has no files for them.
+  // A SvelteKit 2 service worker loads `env.script.js`, a SvelteKit 3 one `env.js`.
+  for (const file of major === 2 ? ['env.js', 'env.script.js'] : ['env.js']) {
+    manifest.routes.unshift({ pattern: `/${appDir}/${file}`, target: 'default' });
+  }
+  if (kit3) warnAboutNativePackages(manifest, buildDir);
 
   if (basePath) {
     manifest.basePath = basePath;
@@ -253,9 +282,6 @@ export const sveltekitAdapter = (
 };
 
 // ---- version guard ----
-
-/** Public issue tracking SvelteKit 3 support; named in the refusal so users can follow it. */
-const SVELTEKIT_3_ISSUE_URL = 'https://github.com/aws/cdk-blocks/issues/984';
 
 /**
  * The build-free check core `Hosting` runs (through `assertFrameworkSupported`)
@@ -280,28 +306,16 @@ export const preflightSvelteKitVersion = (projectDir: string): void => {
  * before it runs the app's `buildCommand`, and the adapter calls it again
  * before its own build.
  * @param projectDir - absolute path to the SvelteKit project root
+ * @returns the installed major version
  */
-const assertSvelteKitVersion = (projectDir: string): void => {
+const assertSvelteKitVersion = (projectDir: string): SvelteKitMajor => {
   const info = getProjectPackageInfo('@sveltejs/kit', projectDir);
   const version = info?.version;
   // Enforce the FULL verified range — both the floor (< 2.0 rejected) and the
-  // upper bound. A new major (e.g. 3.x) can silently change the adapter-node
+  // upper bound. A new major (e.g. 4.x) can silently change the adapter-node
   // `build/` layout the manifest builder depends on, so we refuse it until the
   // range is deliberately bumped after re-verification. `satisfies` honors the
   // `<` bound the version_pins.test.ts asserts on.
-  if (version && semver.valid(version) && semver.major(version) >= 3) {
-    // SvelteKit 3 (what `npx sv create` scaffolds) moved its config into the
-    // `sveltekit()` Vite plugin and needs Vite 8; the bridge and the build
-    // layout are only verified on SvelteKit 2. Say exactly what to pin.
-    throw new HostingError('UnsupportedSvelteKitVersionError', {
-      message: `SvelteKit ${version} is not supported yet: Hosting supports SvelteKit 2 (${VERIFIED_SVELTEKIT_RANGE}).`,
-      resolution:
-        'Pin the SvelteKit 2 toolchain and keep the SvelteKit config in svelte.config.js: ' +
-        '`npm install -D @sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6` ' +
-        '(or your package manager equivalent). SvelteKit 3 support is tracked in ' +
-        `${SVELTEKIT_3_ISSUE_URL}.`,
-    });
-  }
   if (!version || !semver.satisfies(version, VERIFIED_SVELTEKIT_RANGE)) {
     throw new HostingError('UnsupportedSvelteKitVersionError', {
       message: `SvelteKit version ${
@@ -309,12 +323,97 @@ const assertSvelteKitVersion = (projectDir: string): void => {
       } is outside the verified range ${VERIFIED_SVELTEKIT_RANGE}.`,
       resolution:
         'Install a SvelteKit version within the verified range (e.g. ' +
-        '`npm install @sveltejs/kit@2`, or your package manager equivalent). ' +
+        '`npm install -D @sveltejs/kit@^3 @sveltejs/adapter-node@^6 vite@^8`, or your package manager equivalent). ' +
         'If you are on SvelteKit 1.x, follow the SvelteKit 2 migration guide at ' +
         'https://svelte.dev/docs/kit/migrating-to-sveltekit-2. If you are on a ' +
         'newer major, the adapter has not yet been verified against it.',
     });
   }
+  return semver.major(version) as SvelteKitMajor;
+};
+
+// ---- SvelteKit 3 ----
+
+const ADAPTER_NODE = '@sveltejs/adapter-node';
+
+/**
+ * Read the config of a SvelteKit 3 app whose build is reused. A destroy deploys
+ * nothing, so a config that no longer loads must not stand in the way of
+ * deleting the stack.
+ */
+const loadSvelteKit3Config = (projectDir: string): SvelteKitViteConfig => {
+  try {
+    return readSvelteKitViteConfig(projectDir);
+  } catch (error) {
+    if (buildProfile().reuseBuild !== 'if-present') throw error;
+    return { adapter: null, appDir: '_app', base: '' };
+  }
+};
+
+/** Why a build that ran `vite build` can still miss the preload. */
+const PRELOAD_LOST =
+  'the build script sets NODE_OPTIONS itself (keep the one Hosting passes: `NODE_OPTIONS="$NODE_OPTIONS …"`) or runs Vite with `bun --bun`';
+
+/** How to wire adapter-node by hand, for the errors that ask for it. */
+const wireAdapterNodeByHand = (projectDir: string): string => {
+  const { command, args } = detectPackageManagerInstall(projectDir, `${ADAPTER_NODE}@${ADAPTER_NODE_RANGE[3]}`);
+  return (
+    `run \`${[command, ...args.filter((arg) => arg !== '--silent' && !arg.startsWith('--no-'))].join(' ')}\` and, in your vite.config:\n` +
+    `  import adapter from '${ADAPTER_NODE}';\n` +
+    '  // in plugins: sveltekit({ adapter: adapter(), /* your other options */ })'
+  );
+};
+
+const assertAdapterNode = (projectDir: string, adapter: string | null): void => {
+  if (adapter === ADAPTER_NODE) return;
+  throw new HostingError('SvelteKitIncompatibleAdapterError', {
+    message: `Your Vite config wires ${
+      adapter ?? 'no SvelteKit adapter'
+    }; Hosting runs the server of ${ADAPTER_NODE} only.`,
+    resolution:
+      `Remove the \`adapter\` option from your \`sveltekit({ … })\` call and let Hosting wire ${ADAPTER_NODE}, ` +
+      `or wire it yourself: ${wireAdapterNodeByHand(projectDir)}`,
+  });
+};
+
+/**
+ * Build a SvelteKit 3 app with adapter-node, wiring it through the bridge
+ * config when the app has not chosen an adapter. The config read before the
+ * build only decides whether to install adapter-node: the build script can
+ * write files or set variables that the config needs, so the adapter is checked
+ * on the config that the build reports.
+ * @returns the SvelteKit config that the build used
+ */
+const buildSvelteKit3 = (projectDir: string, buildCommand: string[] | undefined): SvelteKitViteConfig => {
+  let config: SvelteKitViteConfig | undefined;
+  let loadError: unknown;
+  try {
+    config = readSvelteKitViteConfig(projectDir);
+  } catch (error) {
+    if (!(error instanceof HostingError) || error.name !== 'SvelteKitConfigLoadError') throw error;
+    loadError = error;
+    process.stderr.write('The Vite config does not load before the build script runs; reading it during the build instead.\n');
+  }
+  const unchosen = !config || config.adapter === null || config.adapter === '@sveltejs/adapter-auto';
+  let adapterNode: string | undefined;
+  if (unchosen) {
+    installAdapterNode(projectDir, ADAPTER_NODE_RANGE[3]);
+    adapterNode = createJiti(path.join(projectDir, path.sep)).esmResolve(ADAPTER_NODE);
+  }
+  const used =
+    runSvelteKitBuild(projectDir, buildCommand, (env, build) => withSvelteKit3Preload(env, { adapterNode }, build)) ?? config;
+  if (!used) throw loadError;
+  if (unchosen && used === config) {
+    // `build/` may be there from an earlier build: deploying it would ship old code.
+    throw new HostingError('SvelteKitAdapterNotWiredError', {
+      message: `Hosting could not wire ${ADAPTER_NODE} into the build, and your Vite config has no adapter for a Node.js server.`,
+      resolution:
+        `Hosting wires it through NODE_OPTIONS into the \`vite build\` command. That is lost when ${PRELOAD_LOST}, ` +
+        `or when the script starts Vite through its JavaScript API. Change that, or wire the adapter yourself: ${wireAdapterNodeByHand(projectDir)}`,
+    });
+  }
+  assertAdapterNode(projectDir, used.adapter);
+  return used;
 };
 
 // ---- transparent bridge ----
@@ -453,7 +552,7 @@ const installSvelteKitBridge = (projectDir: string): (() => void) => {
     });
   }
 
-  installAdapterNode(projectDir);
+  installAdapterNode(projectDir, ADAPTER_NODE_RANGE[2]);
 
   // Park the original config under its preserved name (so the bridge can import
   // it), then write the bridge into the original config's slot. If the write
@@ -514,9 +613,11 @@ export default {
  * can't provide: the function ships `build/` alone, so the import fails with
  * `ERR_MODULE_NOT_FOUND` on the first request.
  */
-const assertServerDependenciesBundled = (buildDir: string): void => {
+const assertServerDependenciesBundled = (buildDir: string, major: SvelteKitMajor): void => {
   const unresolved = [...unresolvedServerImports(buildDir)];
   if (unresolved.length === 0) return;
+  // adapter-node 6 bundles only what an array matches (see sveltekit-server-deps.ts).
+  const noExternal = major === 3 ? '[/./]' : 'true';
   const listed = unresolved.map(([specifier, file]) => `${specifier} (imported from build/${file})`).join(', ');
   throw new HostingError('SvelteKitUnbundledDependencyError', {
     message:
@@ -525,10 +626,27 @@ const assertServerDependenciesBundled = (buildDir: string): void => {
     resolution:
       'Remove these packages from `ssr.external` in your Vite config so the build bundles them, ' +
       'and rebuild (a build reused with BLOCKS_SKIP_FRONTEND_BUILD may predate the bundling). ' +
-      'The deploy builds the server with `ssr.noExternal: true` on the Vite config the build loads; ' +
-      'when the build command leaves that config unclear (the build log then says so), ' +
-      'set `ssr: { noExternal: true }` in it yourself.',
+      `The deploy builds the server with \`ssr.noExternal: ${noExternal}\` on the Vite config the build loads; ` +
+      `when the build command leaves that config unclear (the build log then says so) or ${PRELOAD_LOST}, ` +
+      `set \`ssr: { noExternal: ${noExternal} }\` in it yourself.`,
   });
+};
+
+const warnAboutNativePackages = (manifest: DeployManifest, buildDir: string): void => {
+  const packages = [...unshippedNativePackages(buildDir)];
+  if (packages.length === 0) return;
+  manifest.warnings = [
+    {
+      id: '@aws-cdk-blocks/hosting:SvelteKitNativePackage',
+      message:
+        `The SvelteKit server loads native packages that the build can't bundle: ${packages
+          .map(([name, file]) => `${name} (in build/${file})`)
+          .join(', ')}. The deployed function ships build/ without node_modules, so a route that loads them at runtime ` +
+        'will fail. A package that is used only while prerendering is fine. Otherwise use a package without native code ' +
+        'where there is one (for libSQL/Turso, `@libsql/client/web` or `drizzle-orm/libsql/web`), or copy the native ' +
+        "packages for the function's Linux architecture into `build/node_modules/` after `vite build` in your build script.",
+    },
+  ];
 };
 
 type PackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -602,18 +720,19 @@ export const detectPackageManagerRun = (
   }
 };
 
-const installAdapterNode = (projectDir: string): void => {
+const installAdapterNode = (projectDir: string, range: string): void => {
   // Idempotent: skip only when a resolvable adapter-node satisfies the pinned
   // major. A transitive/older major (e.g. ^4) can emit a different `build/`
   // layout than the manifest builder assumes, so treat it as "not installed"
   // and install the pin — mirrors the `semver.satisfies` gate on @sveltejs/kit.
   const existing = getProjectPackageInfo('@sveltejs/adapter-node', projectDir);
-  if (existing?.version && semver.satisfies(existing.version, ADAPTER_NODE_RANGE)) {
+  if (existing?.version && semver.satisfies(existing.version, range)) {
     return;
   }
-  const install = detectPackageManagerInstall(projectDir, ADAPTER_NODE_PIN);
+  const spec = `@sveltejs/adapter-node@${range}`;
+  const install = detectPackageManagerInstall(projectDir, spec);
   process.stderr.write(
-    `\u{1F4E6} Installing ${ADAPTER_NODE_PIN} via ${install.command} ` +
+    `\u{1F4E6} Installing ${spec} via ${install.command} ` +
       `(saved to package.json — commit the change so CI rebuilds reproduce)\n`,
   );
   try {
@@ -651,10 +770,12 @@ const projectHasBuildScript = (projectDir: string): boolean => {
   }
 };
 
-const runSvelteKitBuild = (
+/** Run the app's build through `withPreload`, which gives it the bundling preload (see the header). */
+const runSvelteKitBuild = <T>(
   projectDir: string,
   buildCommand: string[] | undefined,
-): void => {
+  withPreload: (env: NodeJS.ProcessEnv, build: (env: NodeJS.ProcessEnv) => void) => T,
+): T => {
   const cmd =
     buildCommand && buildCommand.length > 0
       ? buildCommand
@@ -665,9 +786,7 @@ const runSvelteKitBuild = (
   process.stderr.write(`\u{1F528} Running SvelteKit build: ${cmd.join(' ')}\n`);
   try {
     const [bin, ...args] = cmd;
-    // Bundle the server's dependencies into build/ (see the header), with the
-    // transparent bridge and with the app's own adapter-node alike.
-    withViteBundlePreload(appBuildEnv(), (env) => spawn.sync(bin!, args, { cwd: projectDir, stdio: 'inherit', env }));
+    return withPreload(appBuildEnv(), (env) => spawn.sync(bin!, args, { cwd: projectDir, stdio: 'inherit', env }));
   } catch (error) {
     throw new HostingError(
       'SvelteKitBuildError',
@@ -676,9 +795,10 @@ const runSvelteKitBuild = (
         resolution:
           'Check the build output above. Common causes:\n' +
           '  - Missing dependencies (run: npm install)\n' +
-          '  - Invalid svelte.config.js\n' +
+          '  - Invalid svelte.config.js (SvelteKit 2) or vite.config (SvelteKit 3)\n' +
           '  - TypeScript / Svelte compile errors in your routes or components\n' +
-          '  - A route that cannot be prerendered but is marked `prerender = true`',
+          '  - A route that cannot be prerendered but is marked `prerender = true`\n' +
+          `  - An error about @sveltejs/adapter-auto (SvelteKit 3): ${PRELOAD_LOST}`,
       },
       error as Error,
     );

@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { spawn } from './spawn.js';
+import { withBuildProfile } from './shared/build_profile.js';
 import {
 	sveltekitAdapter,
 	prerenderedDestRelPath,
@@ -77,12 +78,13 @@ const scaffoldBuild = (
   fs.mkdirSync(buildDir, { recursive: true });
   fs.writeFileSync(path.join(buildDir, 'index.js'), '// server entry');
 
-  const immutable = path.join(buildDir, 'client', appDir, 'immutable');
+  const clientDir = path.join(buildDir, 'client', base ?? '');
+  const immutable = path.join(clientDir, appDir, 'immutable');
   fs.mkdirSync(immutable, { recursive: true });
   fs.writeFileSync(path.join(immutable, 'chunk.abc123.js'), '//');
 
   for (const f of staticFiles) {
-    fs.writeFileSync(path.join(buildDir, 'client', f), 'x');
+    fs.writeFileSync(path.join(clientDir, f), 'x');
   }
 
   const serverDir = path.join(buildDir, 'server');
@@ -90,7 +92,7 @@ const scaffoldBuild = (
   fs.writeFileSync(path.join(serverDir, 'index.js'), '// ssr');
 
   if (Object.keys(prerendered).length > 0) {
-    const prerenderedDir = path.join(buildDir, 'prerendered');
+    const prerenderedDir = path.join(buildDir, 'prerendered', base ?? '');
     for (const [rel, html] of Object.entries(prerendered)) {
       const dest = path.join(prerenderedDir, rel);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -203,10 +205,30 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     assert.equal(m.errorPages?.[404], '/404.html');
   });
 
-  void it('sets manifest.basePath from kit.paths.base', () => {
-    scaffoldBuild(tmp, { base: '/app' });
+  void it('sets manifest.basePath from kit.paths.base, and publishes the files nested under it', () => {
+    scaffoldBuild(tmp, { base: '/app', prerendered: { 'about.html': '<h1>about</h1>' } });
     const m = sveltekitAdapter({ projectDir: tmp, skipBuild: true });
     assert.equal(m.basePath, '/app');
+    assert.equal(m.staticAssets.directory, path.join(tmp, 'build', 'client', 'app'));
+    assert.ok(fs.existsSync(path.join(tmp, 'build', 'client', 'app', 'about', 'index.html')));
+    assert.equal(m.routes.find((r) => r.pattern === '/about')?.target, 'static');
+  });
+
+  void it('lets a destroy reuse a build from before paths.base was set, which a deploy refuses', () => {
+    scaffoldBuild(tmp);
+    fs.writeFileSync(path.join(tmp, 'svelte.config.js'), "export default { kit: { paths: { base: '/app' } } };\n");
+    assert.throws(() => sveltekitAdapter({ projectDir: tmp, skipBuild: true }), /SvelteKitBuildOutputMissingError/);
+    const m = withBuildProfile({ reuseBuild: 'if-present' }, () => sveltekitAdapter({ projectDir: tmp }));
+    assert.equal(m.staticAssets.directory, path.join(tmp, 'build', 'client'));
+  });
+
+  void it('routes env.js and env.script.js, which the server renders, to compute before the static app directory', () => {
+    scaffoldBuild(tmp);
+    const m = sveltekitAdapter({ projectDir: tmp, skipBuild: true });
+    assert.deepEqual(
+      m.routes.filter((r) => r.pattern.startsWith('/_app/')).map((r) => [r.pattern, r.target]),
+      [['/_app/env.script.js', 'default'], ['/_app/env.js', 'default'], ['/_app/*', 'static']],
+    );
   });
 
   void it('honours a custom appDir for the immutable path + route', () => {
@@ -234,31 +256,10 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
   });
 
   void it('throws UnsupportedSvelteKitVersionError for a SvelteKit major above the verified range', () => {
-    // A new major (3.x) must be refused, not silently accepted — the verified
-    // range caps below 3.0 until the adapter is re-verified against it.
-    scaffoldBuild(tmp, { kitVersion: '3.0.0' });
+    scaffoldBuild(tmp, { kitVersion: '4.0.0' });
     assert.throws(
       () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
       /UnsupportedSvelteKitVersionError/,
-    );
-  });
-
-  void it('tells a SvelteKit 3 user which versions to pin', () => {
-    scaffoldBuild(tmp, { kitVersion: '3.3.1' });
-    assert.throws(
-      () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
-      (error: Error & { resolution?: string }) => {
-        assert.strictEqual(error.name, 'UnsupportedSvelteKitVersionError');
-        assert.match(error.message, /SvelteKit 3\.3\.1 is not supported yet/);
-        const resolution = error.resolution ?? '';
-        assert.match(resolution, /@sveltejs\/kit@\^2/);
-        assert.match(resolution, /@sveltejs\/adapter-node@\^5/);
-        assert.match(resolution, /@sveltejs\/vite-plugin-svelte@\^5/);
-        assert.match(resolution, /vite@\^6/);
-        assert.match(resolution, /svelte\.config\.js/);
-        assert.match(resolution, /github\.com\/aws\/cdk-blocks\/issues\/984/);
-        return true;
-      },
     );
   });
 

@@ -41,8 +41,12 @@ new HostingConstruct(stack, 'Hosting', { manifest });
 | `nextjsAdapter` | `{ projectDir, configPath?, skipBuild? }` | A Next.js app, built with OpenNext. `configPath` is a custom `open-next.config.ts`, relative to `projectDir`. |
 | `nuxtAdapter`, `nitroAdapter` | `{ projectDir, preset?, buildCommand?, skipBuild? }` | A Nuxt app, or another Nitro app. `preset` overrides the Nitro preset. |
 | `astroAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | An Astro app. `bodySizeLimit` is the largest request body in bytes (default 20 MB). |
-| `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 app (see [SvelteKit: the supported version](#sveltekit-the-supported-version)). `bodySizeLimit` as for Astro. |
+| `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 or 3 app (see [SvelteKit: the supported versions](#sveltekit-the-supported-versions)). `bodySizeLimit` as for Astro. |
 | `spaAdapter` | `projectDir, { buildOutputDir?, spaFallback? }` | An already built single-page app in `dist/`, `build/` or `out/`. `spaFallback: false` declares a multi-page static site. |
+
+On a Lambda function (`compute.type: 'lambda'`), a binary request body above
+about 4.4 MiB gets a 413 whatever `bodySizeLimit` says: Lambda limits the
+request to 6 MB, and the body is base64-encoded in it.
 
 `skipBuild: true` reuses an existing build output.
 
@@ -1154,22 +1158,59 @@ while Astro prerenders a page. If only prerendered pages use it, list it in
 `vite.ssr.external`: prerendering runs during the build, where `node_modules`
 is installed.
 
-## SvelteKit: the supported version
+## SvelteKit: the supported versions
 
-The SvelteKit adapter supports **SvelteKit 2 only**: `@sveltejs/kit`
-`>=2.0.0 <3.0.0`, built with `@sveltejs/adapter-node` 5, with the SvelteKit
-config in `svelte.config.js`.
+The SvelteKit adapter supports **SvelteKit 2 and 3** (`@sveltejs/kit`
+`>=2.0.0 <4.0.0`) and runs the server of `@sveltejs/adapter-node`. Synth
+refuses any other major with `UnsupportedSvelteKitVersionError` before it runs
+the app's build.
 
-- SvelteKit 3, which `npx sv create` scaffolds today, is not supported yet.
-  Synth refuses it with `UnsupportedSvelteKitVersionError` before it runs the
-  app's build. Support is tracked in
-  [#984](https://github.com/aws/cdk-blocks/issues/984).
-- To deploy a project scaffolded with SvelteKit 3, pin the SvelteKit 2
-  toolchain and move the SvelteKit config back to `svelte.config.js`:
+| | SvelteKit 2 | SvelteKit 3 |
+|---|---|---|
+| SvelteKit config | `svelte.config.js` | the `sveltekit({ … })` call in the project root's `vite.config` (an object or a function) |
+| `@sveltejs/adapter-node` | 5 | 6 |
+| No adapter configured | Hosting wires adapter-node for the build | the same |
+| `@sveltejs/adapter-auto` (what `npx sv create` writes) | refused: remove it | treated as no adapter |
+| Another adapter | refused with `SvelteKitIncompatibleAdapterError` | the same |
+
+- When your app doesn't configure adapter-node, the first deploy installs it as
+  a dev dependency with your package manager. Commit that change to
+  `package.json` and the lockfile. In a SvelteKit 3 app, nothing else in the
+  project changes: the adapter is set on the loaded config, during the build.
+- Wiring needs a build command that runs the `vite build` CLI on Node.js with
+  the `NODE_OPTIONS` that Hosting passes. If a SvelteKit 3 build script starts
+  Vite another way, uses `bun --bun`, or replaces `NODE_OPTIONS`, synth fails
+  with `SvelteKitAdapterNotWiredError`. To add an option, write
+  `NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=8192" vite build`. Or wire
+  the adapter yourself:
 
   ```bash
-  npm install -D @sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6
+  npm install -D @sveltejs/adapter-node@^6
   ```
+
+  <!-- doc-snippet: skip — the SvelteKit packages are not installed in this repository -->
+  ```ts
+  // vite.config.ts
+  import adapter from '@sveltejs/adapter-node';
+  import { sveltekit } from '@sveltejs/kit/vite';
+  import { defineConfig } from 'vite';
+
+  export default defineConfig({
+    plugins: [sveltekit({ adapter: adapter() })],
+  });
+  ```
+
+  Keep adapter-node's default `out` (`build`).
+- A SvelteKit 3 config may need a variable or a file that only your build script
+  provides. When you reuse a finished build (`BLOCKS_SKIP_FRONTEND_BUILD=1`),
+  the script doesn't run, so provide them for the deploy too.
+- With a `src/instrumentation.server.ts` file, `@sveltejs/adapter-auto` stops
+  the build, also without Hosting. Remove the adapter from your
+  `sveltekit({ … })` call then, and let Hosting wire adapter-node.
+- SvelteKit's experimental remote functions don't work behind Hosting yet.
+- A SvelteKit 3 server checks the variables in `src/env.ts` when it starts. One
+  that is neither `static` nor given a `schema` that accepts a missing value
+  has to be set on the deployed server too, or the server doesn't start.
 
 ## SvelteKit: the server's dependencies
 
@@ -1186,7 +1227,10 @@ dependencies bundled:
   the first of `vite.config.{js,mjs,ts,cjs,mts,cts}` in the root that the
   command names, else in the working directory), in the same ESM or CommonJS
   format, and adds one build-only Vite plugin, which sets
-  `ssr.noExternal: true`. When the command leaves the config unclear (for
+  `ssr.noExternal: true`. For SvelteKit 3 it sets `ssr.noExternal: [/./]`
+  instead (adapter-node 6 bundles only the dependencies that an array matches)
+  and takes SvelteKit's own `@opentelemetry/api` out of `ssr.external`.
+  When the command leaves the config unclear (for
   example `--config` given twice, or an option the preload doesn't know), the
   build runs unchanged and says so. Nothing in your project is written or
   renamed, so builds that overlap are safe and a `cdk watch` sees no change.
@@ -1206,11 +1250,36 @@ dependencies bundled:
   `SvelteKitUnbundledDependencyError`, naming each missing module with the file
   that imports it, for example a package you list in `ssr.external`. Remove it
   from `ssr.external`, or, for a build whose config the preload couldn't tell,
-  set `ssr: { noExternal: true }` yourself. A dynamic `import()` or `require()`
+  set `ssr: { noExternal: true }` (SvelteKit 3: `[/./]`) yourself. A dynamic `import()` or `require()`
   that the code handles failing (a `require()` in a `try` with a `catch`, or an
   `import()` awaited there or given a `.catch()`) is optional and doesn't fail
   synth, and neither does a missing dependency of a file that only optional
   loads reach, as the load then fails into the code's fallback.
+- Native packages can't be bundled, so a route that loads one at runtime fails
+  unless `build/` ships it. A package that you use only while prerendering is
+  fine. For a remote libSQL/Turso database, import `@libsql/client/web` or
+  `drizzle-orm/libsql/web`. For any other package, add its native packages to
+  `build/node_modules/` after `vite build`, in your build script:
+
+  ```bash
+  # sharp, for the default x86_64 function. Use the version of your sharp.
+  vite build && npm install --prefix build --no-save --no-package-lock --force \
+    --os=linux --cpu=x64 --libc=glibc @img/sharp-linux-x64@0.35.6
+  ```
+
+  A package that finds its binary by a path in its own folder, such as
+  `better-sqlite3`, has to be there whole: list it in `ssr.external` in your
+  Vite config and install the package itself with the command above, without
+  `@img/…`. Its install script downloads the binary for the machine that builds,
+  whatever `--cpu` says. When that isn't x86_64 Linux, put
+  `npm_config_platform=linux npm_config_arch=x64` before `npm install`.
+
+- In a SvelteKit 3 app, synth warns about some native packages that `build/`
+  doesn't ship (`@aws-cdk-blocks/hosting:SvelteKitNativePackage`), for example
+  `@libsql/client` and `sharp` 0.35. It doesn't notice others, such as older
+  `sharp` versions, `better-sqlite3` and Prisma's engines. It also doesn't check
+  that a package in `build/node_modules/` fits the function's CPU, which is
+  x86_64 by default.
 - `npm run destroy` skips this check, so a build left from before can't block
   deleting the stack.
 
@@ -2378,7 +2447,7 @@ synth. `error.name` and `error.code` hold the name in the table, and
 | `UnsupportedComputeFrontDoorError` | `compute.type: 'web-function'` behind a door other than CloudFront. |
 | `UnsupportedFrontDoorError` | `frontDoor` is not a front door, `'none'` is set for an app with a server, or a custom door fails the wiring check. |
 | `UnsupportedFrontDoorSettingError` | The door kind doesn't implement a setting. |
-| `UnsupportedSvelteKitVersionError` | The installed `@sveltejs/kit` is not SvelteKit 2 (`>=2.0.0 <3.0.0`). Thrown before the app's build runs. |
+| `UnsupportedSvelteKitVersionError` | The installed `@sveltejs/kit` is not SvelteKit 2 or 3 (`>=2.0.0 <4.0.0`). Thrown before the app's build runs. |
 | `UnsupportedRoutePatternError` | ALB: one pattern has more than six wildcards. API Gateway: a backend route has a wildcard other than one trailing `/*`. |
 | `WafRegionError` | A CloudFront-scoped WAF is enabled in a known region outside us-east-1 and region validation isn't skipped. |
 | `WebFunctionPolicyAlreadySetError` | `allowCloudFrontInvoke()` was called twice on the same Web Function. |
