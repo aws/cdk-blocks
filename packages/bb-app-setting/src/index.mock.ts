@@ -222,6 +222,7 @@ export class AppSetting<T = string> extends Scope {
 	 *
 	 * @param value - The new value to store.
 	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB.
+	 *   Also if the serialized value contains a double-brace expression (`{{...}}`), which SSM rejects.
 	 *   Also if a `secret: true` setting is given an empty string, which `get()` would refuse.
 	 * @throws {MockDataFileError} Locally, if `.cdk-blocks/local/data/settings.json` exists but is not
 	 *   a JSON object. Nothing is written, so the other settings in the file are kept.
