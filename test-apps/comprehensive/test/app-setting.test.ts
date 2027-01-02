@@ -3,10 +3,13 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
+import { isDeepStrictEqual } from 'node:util';
 import { isBlocksError } from '@aws-cdk-blocks/core';
 import { AppSettingErrors } from '@aws-cdk-blocks/bb-app-setting';
 import type { api as apiType } from 'cdk-blocks';
+import { checkContractCase, REMOTE_CONTRACT_CASES } from '../../../packages/bb-app-setting/src/test-support/contract.js';
 import { getTestSupport } from './test-support.js';
+import { pollUntil } from './poll-until.js';
 
 export function appSettingTests(getApi: () => typeof apiType) {
   describe('AppSetting BB', () => {
@@ -86,5 +89,36 @@ export function appSettingTests(getApi: () => typeof apiType) {
       const { value } = await testSupport.settingGetSecret(secret);
       assert.strictEqual(value, before);
     });
+
+    // The same table runs against the fake SSM in packages/bb-app-setting. Here it checks the fake's
+    // rules against real SSM when the suite runs in a sandbox. The secret cases expect an account whose
+    // default parameter tier is standard. Schema cases have their own tests above.
+    const readExpected = async (read: () => Promise<{ value: unknown }>, expected?: unknown) =>
+      (await pollUntil(read, (r) => expected === undefined || isDeepStrictEqual(r.value, expected))).value;
+    for (const contractCase of REMOTE_CONTRACT_CASES.filter((c) => c.setting !== 'schema')) {
+      test(`AppSetting - contract: ${contractCase.label}`, async () => {
+        const api = getApi();
+        if (contractCase.setting === 'plain') {
+          await checkContractCase(contractCase, {
+            get: (expected) => readExpected(() => api.settingGetContract(), expected),
+            put: (value) => api.settingPutContract(value),
+          });
+          return;
+        }
+        const { testSupport, secret } = await getTestSupport();
+        const readSecret = () => testSupport.settingGetSecret(secret);
+        const original = (await readSecret()).value;
+        try {
+          await checkContractCase(contractCase, {
+            get: (expected) => readExpected(readSecret, expected),
+            put: (value) => testSupport.settingPutSecret(secret, String(value)),
+          });
+        } finally {
+          await testSupport.settingPutSecret(secret, original);
+          // The next case starts from a read of this setting.
+          await readExpected(readSecret, original);
+        }
+      });
+    }
   });
 }
