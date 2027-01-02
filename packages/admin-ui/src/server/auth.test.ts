@@ -83,12 +83,7 @@ describe('isAuthorized', () => {
 		assert.strictEqual(isAuthorized(undefined), true);
 	});
 
-	/**
-	 * Regression guard: an ambient variable must not decide authentication. This
-	 * gate used to read `NODE_ENV === 'development'`, which test runners, editors
-	 * and toolchains set for their own reasons, so the dashboard opened as a side
-	 * effect of something that has no opinion about it. Raised in review on #843.
-	 */
+	// Test runners and editors set NODE_ENV, so it must not decide authentication.
 	it('is not opened by NODE_ENV=development alone', () => {
 		delete env[TOKEN_ENV_VAR];
 		delete env[UNAUTHENTICATED_READS_ENV_VAR];
@@ -98,18 +93,8 @@ describe('isAuthorized', () => {
 });
 
 describe('isAuthorizedToMutate — the read opt-in never covers a write', () => {
-	/**
-	 * Flagged independently by two audits. `isAuthorized` allows unauthenticated
-	 * reads when nothing is configured and the read opt-in is set, so that a
-	 * plain `next dev` renders pages with nothing to present. Under that same
-	 * condition every write route was reachable with no credential at all —
-	 * including unlocking cloud writes and then deleting from a deployed stack,
-	 * with the developer's real AWS credentials sitting in the environment.
-	 *
-	 * Reading local state that way is a convenience with a small blast radius.
-	 * Writing to a deployed stack is not the same thing, so the write path takes
-	 * no fallback.
-	 */
+	// A write can unlock and delete from a deployed stack with the developer's
+	// credentials, so it gets no fallback.
 	const env = process.env as Record<string, string | undefined>;
 	const originalToken = env[TOKEN_ENV_VAR];
 	const originalOptIn = env[UNAUTHENTICATED_READS_ENV_VAR];

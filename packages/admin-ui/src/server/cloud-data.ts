@@ -12,25 +12,20 @@ import { isAncillaryStoreName, redactValue } from './redact.js';
  * The cloud read path of the data browser: DynamoDB tables and Cognito user
  * pools, read with the developer's own credentials.
  *
- * Three things here are the point of the module rather than incidental to it,
- * because each is a defect in the implementation we model this on:
+ * Three rules hold here:
  *
  * 1. STORE RESOLUTION comes from the attribution Stage 3 already established
  *    (`ResourceGroup.blockFullId`, derived from the deployed template's CDK
  *    construct paths), not from matching physical/logical resource names
  *    against the block id. See {@link resolveCloudStores}.
- * 2. PAGINATION IS REAL on both paths. The reference issues one 100-item scan,
- *    reports `LastEvaluatedKey` only as a cosmetic label and ignores Cognito's
- *    `PaginationToken` outright, so nothing past the first page is reachable.
- *    Here both continuation values are round-tripped through `data-cursor`.
- * 3. REDACTION RUNS ON BOTH PATHS. The reference hardcodes `redacted: false`
- *    on the Cognito path and applies nothing — its worst defect, since Cognito
- *    custom attributes routinely carry tokens and hashes.
+ * 2. PAGINATION IS REAL on both paths: DynamoDB's `LastEvaluatedKey` and
+ *    Cognito's `PaginationToken` are round-tripped through `data-cursor`.
+ * 3. REDACTION RUNS ON BOTH PATHS: Cognito custom attributes routinely carry
+ *    tokens and hashes.
  *
- * Every AWS failure is CLASSIFIED and never surfaced verbatim: the reference
- * stringifies the raw SDK message into the response, which makes `AccessDenied`
- * on `DescribeTable` indistinguishable from a missing table and leaks account
- * ids and ARNs into the browser.
+ * Every AWS failure is CLASSIFIED and never surfaced verbatim: a raw SDK message
+ * can carry account ids and ARNs into the browser, and it hides the difference
+ * between `AccessDenied` and a missing table.
  */
 
 /** DynamoDB tables and the user pool a block owns, plus the browsable store list. */
@@ -370,9 +365,7 @@ async function readTable(args: ReadTableArgs): Promise<CloudDataPage> {
 			: {}),
 		// Records SEEN, not the table's size, and `totalRecordsExact: false` says
 		// so. A DynamoDB table's true item count cannot be known without paying
-		// for a full scan of it. The reference reports the scan page's `Count` as
-		// the total, so its UI can never show more than 100 and a 100-item table
-		// is indistinguishable from a 100,000-item one.
+		// for a full scan of it.
 		totalRecords: records.length,
 		totalRecordsExact: false,
 		redacted,
@@ -399,12 +392,9 @@ async function readUserPool(args: ReadUserPoolArgs): Promise<CloudDataPage> {
 
 	let redacted = false;
 	const records: DataRecord[] = result.users.map((user) => {
-		// REDACTION RUNS HERE. The reference hardcoded `redacted: false` on this
-		// path and applied nothing, which is its single worst defect: a Cognito
-		// custom attribute routinely carries a token, a hash or an API key, and
-		// the flag the UI trusted was a claim by the caller rather than a fact
-		// about the data. Cognito users go through `redactValue` like any other
-		// record, and the flag is whatever the walk actually found.
+		// A Cognito custom attribute routinely carries a token, a hash or an API key,
+		// so users go through `redactValue` like any other record, and the flag is
+		// whatever the walk found.
 		const outcome = redactValue({
 			...(user.status === undefined ? {} : { status: user.status }),
 			...(user.enabled === undefined ? {} : { enabled: user.enabled }),

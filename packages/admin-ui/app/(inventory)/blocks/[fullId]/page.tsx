@@ -102,12 +102,8 @@ interface EditorState {
 /**
  * The deployed CloudFormation resources attributed to this block.
  *
- * Resources used to live only on their own page. Now that the inventory is one
- * tree, a block's own resources belong on the block — but the empty case is the
- * part that matters: "no resources here" has four different meanings, and the
- * one sentence that used to cover all of them always blamed an undeployed
- * stage. The reason comes from the same tested helpers the nav and the index use
- * rather than a third phrasing of it here.
+ * "No resources here" has several meanings, so the reason comes from the tested
+ * helpers the nav and the index use, not from a phrasing of its own.
  */
 function BlockResources({ fullId, blockType, stage }: { fullId: string; blockType?: string; stage: string }) {
 	const { data, isPending, isError, error } = useQuery({
@@ -204,13 +200,10 @@ export default function BlockDetailPage({ params }: { params: Promise<{ fullId: 
 	// The deployed-stack facts (stack name, region) for the selected cloud stage;
 	// undefined in the local environment, where no banner reads them.
 	const selectedEnvInfo = envData?.environments.find((candidate) => candidate.stage === cloudStage);
-	// Blocked if and only if the selected environment is not selectable, which is
-	// only the not-deployed case — an `unknown` state is NOT blocked and still
-	// issues its request, exactly as the old code did.
+	// Blocked only when the selected environment is not deployed: an `unknown`
+	// state still issues its request.
 	const blockedReason = blockedReasonFor(status);
-	// Paired, rather than carried as a bare sentence: a reason with no stage
-	// attached is how this strip came to state a problem while offering no way
-	// out of it. `status.id` is the blocked environment by construction.
+	// `status.id` is the blocked environment, since the reason came from that status.
 	const blocked = status && blockedReason ? { stage: status.id, detail: blockedReason } : undefined;
 
 	// A cursor is forward-only and store-scoped, so it cannot survive a change of
@@ -223,8 +216,6 @@ export default function BlockDetailPage({ params }: { params: Promise<{ fullId: 
 		setEditor(undefined);
 	}, [environment, store]);
 
-	// `mode` always, `stage` only when cloud, so a local read no longer sends a
-	// stage the server would ignore.
 	const search = environmentSearchParams(environment, { limit: String(PAGE_SIZE) });
 	if (store) search.set('store', store);
 	if (cursor) search.set('cursor', cursor);

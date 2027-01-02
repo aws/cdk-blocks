@@ -10,12 +10,6 @@
  * Rather than leaking three shapes into the HTTP contract, all three are encoded
  * into one opaque base64url token that the client echoes back verbatim.
  *
- * The reference implementation has no pagination at all: it issues a single
- * 100-item scan, reports `LastEvaluatedKey` only cosmetically in a label, and
- * ignores Cognito's `PaginationToken` outright — so nothing past the first page
- * is reachable and a 100-item page is indistinguishable from a 100,000-item
- * table. That is the gap this module exists to close.
- *
  * The cursor carries the store it was minted for, and a cursor presented for a
  * different store is rejected rather than applied: switching stores mid-browse
  * would otherwise resume at a meaningless position.

@@ -189,10 +189,6 @@ export default function PlaygroundPage() {
 	// Blocked only when the selected environment is not-deployed; an `unknown`
 	// state is not blocked and still lets a call be attempted.
 	const blockedReason = blockedReasonFor(status);
-	// Paired, rather than carried as a bare sentence: a reason with no stage
-	// attached is exactly how this strip came to state a problem while offering
-	// no way out of it. `status.id` is the blocked environment by construction,
-	// since the reason came from that status.
 	const blocked = status && blockedReason ? { stage: status.id, detail: blockedReason } : undefined;
 
 	const namespaces = useMemo(

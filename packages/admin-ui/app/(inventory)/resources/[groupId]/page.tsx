@@ -71,10 +71,6 @@ export default function ResourceGroupPage({ params }: { params: Promise<{ groupI
 				// there is nothing to read. Saying so with a way out beats sitting on
 				// "Reading the deployed stack…" forever — an affirmative empty-state
 				// that would imply a read is in progress.
-				//
-				// The Blocks link this used to hand-roll now belongs to the `resources`
-				// pillar, which is why the resources index offers it as well: it
-				// printed the same sentence naming Blocks with no way to follow it.
 				<GuidedEmpty screen={{ kind: 'local-pillar', pillar: 'resources' }} />
 			)}
 

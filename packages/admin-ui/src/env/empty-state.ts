@@ -4,30 +4,19 @@
 /**
  * What an empty screen tells the reader to DO.
  *
- * Every empty screen in this dashboard was already honest and entirely passive:
- * a title, one sentence naming the mechanism, and no way to act on it. "Select a
- * deployed stage" is accurate advice printed next to nothing that selects one,
- * and "A local run publishes no CloudWatch metrics" explains a situation to
- * somebody who wanted a way out of it.
- *
- * So this module reorders the same information rather than replacing it. The
- * action comes first in plain words, and the mechanism sentence survives as
- * `detail` in small print, because the reason is genuinely useful once you know
- * what to do: a reader who learns logs go to the dev server's own stdout knows
- * which terminal to look in.
+ * The action comes first, in plain words. The sentence that names the mechanism
+ * stays as `detail` in small print, useful once the reader knows what to do. An
+ * empty screen that explains the mechanism and offers no way to act is the defect
+ * this module prevents.
  *
  * No React, no `window`, and no copy written inside a component — the same
  * reasoning as `environment.ts` (D81): this package has no component tests at
  * all, so copy and action rules buried in JSX are untestable where they sit.
  *
- * Both collaborators are INJECTED rather than imported, and not for symmetry.
- * This module is bundled into the client, where Turbopack cannot resolve the
- * relative `../x.js` specifiers that the ESM server build requires of a value
- * import. Across every tsc-tested directory in this package there is not one
- * value import of that shape; all of them are type-only and erase. So a module
- * that must be both client-bundled and unit-tested can type-import and nothing
- * else, which is exactly why `environment.ts` already takes
- * {@link DeployCommandFor} as a parameter.
+ * Both collaborators are INJECTED rather than imported. This module is bundled
+ * into the client, where Turbopack cannot resolve the relative `../x.js`
+ * specifiers that the ESM server build requires of a value import, so it can only
+ * type-import relative modules. See {@link DeployCommandFor}.
  */
 
 import type { CloudOnlyPillar, DeployCommandFor, EnvironmentId, EnvironmentStatus } from './environment.js';
@@ -204,12 +193,9 @@ function pillarHeadline(pillar: CloudOnlyPillar): string {
 /**
  * Where else this question can be answered without deploying anything.
  *
- * Only `resources` has one, and its reason sentence already promises it ("or
- * open Blocks to see what your app declares"). That promise was kept on exactly
- * one of the two resources screens: the group page hand-rolled the link in its
- * own markup, while the resources index printed the same sentence with no way to
- * follow it. Here it belongs to the pillar, so both screens offer it and a test
- * can pin that a sentence naming a route is accompanied by the route.
+ * Only `resources` has one: its reason sentence ends "or open CDK Blocks to see
+ * what your app declares", and a sentence that names a route must come with the
+ * route. It belongs to the pillar so that every resources screen offers it.
  */
 function alternativeFor(pillar: CloudOnlyPillar): GuidedAction | undefined {
 	return pillar === 'resources' ? { type: 'link', href: '/blocks', label: 'See what your app declares' } : undefined;

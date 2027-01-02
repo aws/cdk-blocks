@@ -97,8 +97,7 @@ export function GuidedEmpty({
 				<CardTitle className="text-base">{guided.headline}</CardTitle>
 				{/*
 				 * The next step is the reason this component exists, so it is body
-				 * text rather than `CardDescription`'s small print. The mechanism
-				 * sentence that used to occupy this slot now sits below the actions.
+				 * text rather than `CardDescription`'s small print.
 				 */}
 				<CardDescription className="text-sm text-fg">{guided.nextStep}</CardDescription>
 			</CardHeader>
@@ -174,16 +173,9 @@ function buttonClass(primary: boolean): string {
 /**
  * A command, shown in full beside a button that copies it.
  *
- * The text is ALWAYS present and selectable rather than hidden behind the
- * button, because `navigator.clipboard` is not reachable everywhere: an insecure
- * context has no `clipboard` at all, and a permissions policy can refuse the
- * write. A card whose only copy of the command is inside a button that failed
- * leaves the reader with nothing, which is the dead end this whole change
- * removes.
- *
- * So a failure says so. Reporting "Copied" on a rejected write would be the one
- * lie that costs the reader real time: they paste the wrong thing, or nothing,
- * and have no reason to doubt the card.
+ * The text is ALWAYS visible and selectable: an insecure context has no
+ * `navigator.clipboard`, and a permissions policy can refuse the write. A failed
+ * copy must say so, or the reader pastes something else without knowing.
  */
 function CopyableCommand({ command, label, primary }: { command: string; label: string; primary: boolean }) {
 	const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');

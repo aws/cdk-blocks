@@ -83,10 +83,6 @@ describe('initialKind', () => {
 		assert.equal(initialKind(entry({ value: { display: 'on', masked: false, valueType: 'string' } })), 'text');
 	});
 
-	/**
-	 * The two saves that changed a setting's type while editing nothing, raised in
-	 * review on #843. Both came from reading the kind off the display text.
-	 */
 	it('does not change a type on a save that edited nothing', () => {
 		// A STRING whose text happens to be JSON must not be stored as an object.
 		assert.equal(initialKind(entry({ value: { display: '{"a":1}', masked: false, valueType: 'string' } })), 'text');

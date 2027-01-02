@@ -93,10 +93,7 @@ describe('looksSecret', () => {
 });
 
 describe('defect 1 regression: patterns are unanchored and survive serialization', () => {
-	// The reference pbkdf2 pattern was `/^\$?pbkdf2[-_$]/i` — anchored to string
-	// start — yet was tested against `JSON.stringify(record)`, which always begins
-	// with `{`. It could never fire. Assert the serialized form for EVERY shape so
-	// no pattern carries the same latent anchoring bug.
+	// A credential can sit inside a larger string, so no pattern may be anchored.
 	it('catches a pbkdf2 hash in the SERIALIZED form of a record', () => {
 		const serialized = JSON.stringify({ id: 'u-1', displayName: 'Bob', note: PBKDF2_HASH });
 		assert.ok(serialized.startsWith('{'), 'precondition: serialized records start with {');
@@ -295,9 +292,8 @@ describe('redactValue — deep nesting', () => {
 });
 
 describe('redactValue — bare top-level string (documented divergence)', () => {
-	// The reference masks a bare top-level string UNCONDITIONALLY. We do not:
-	// KVStore values are frequently plain short strings, and blanking them all
-	// would make the data browser useless while protecting nothing.
+	// Not masked unconditionally: KVStore values are often plain short strings, and
+	// blanking them all would make the data browser useless.
 	it('leaves a plain short string unchanged', () => {
 		const result = redactValue('hello');
 		assert.strictEqual(result.value, 'hello');
@@ -371,12 +367,6 @@ describe('isAncillaryStoreName', () => {
 	});
 });
 
-/**
- * Found by a live run of the data browser against a real AuthBasic `state.json`,
- * not by any of the unit tests above: flattening an object store into one record
- * per property moves the field name out of the value, so the name-based layer
- * stopped protecting it and `{ sessionSecret: 's3cr3t' }` came back in clear.
- */
 describe('redactRecordValue — the record key is a field name', () => {
 	it('masks a short secret that shape detection cannot possibly catch', () => {
 		// 's3cr3t' has no recognisable encoding, so the key name is the only signal.
@@ -415,13 +405,6 @@ describe('redactRecordValue — the record key is a field name', () => {
 });
 
 describe('displayTextOrRedacted', () => {
-	/**
-	 * The one authority every settings read path goes through. Version history
-	 * (`settings-store.ts`) and Lambda environment values
-	 * (`settings-inventory.ts`) used to bypass it, so a credential masked in the
-	 * settings list came back verbatim from `GET /api/v1/settings/history`.
-	 * Raised in review on #843.
-	 */
 	it('withholds a value whose shape is a credential', () => {
 		const jwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(40)}.${'b'.repeat(40)}`;
 		assert.strictEqual(displayTextOrRedacted(jwt), undefined);
@@ -433,11 +416,6 @@ describe('displayTextOrRedacted', () => {
 		assert.strictEqual(displayTextOrRedacted(42), '42');
 	});
 
-	/**
-	 * `String(...)` rendered an object as `[object Object]` and an array as
-	 * comma-joined text, so restoring such a version put text into a JSON editor
-	 * that the save path then rejected as invalid JSON.
-	 */
 	it('JSON-encodes a structured value so it round-trips through a JSON editor', () => {
 		assert.strictEqual(displayTextOrRedacted({ a: 1 }), '{"a":1}');
 		assert.strictEqual(displayTextOrRedacted([1, 2]), '[1,2]');

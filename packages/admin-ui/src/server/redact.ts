@@ -17,22 +17,14 @@
  * name (`SECRET_KEY_PATTERN`) is only a cheap over-approximation layered on
  * top of it.
  *
- * TWO REFERENCE DEFECTS THIS MODULE IS BUILT TO MAKE IMPOSSIBLE
+ * TWO DEFECTS THIS MODULE MAKES IMPOSSIBLE
  *
- * 1. The reference pbkdf2 pattern was `/^\$?pbkdf2[-_$]/i` — anchored to the
- *    start of the string — yet it was tested against `JSON.stringify(record)`,
- *    which always begins with `{` or `[`. It could therefore never match at
- *    that call site, and a pbkdf2 hash under a benign field name leaked. EVERY
- *    pattern below is consequently UNANCHORED and matches its shape anywhere
- *    in a string; `redact.test.ts` pins that by asserting the serialized form
- *    of a record for every shape, not just for pbkdf2.
- *
- * 2. The reference Cognito read path hardcoded `redacted: false` while
- *    applying no redaction at all, so the flag the UI trusted was a claim by
- *    the caller rather than a fact about the data. `redactValue` therefore
- *    RETURNS the flag next to the value, computed from what actually happened
- *    during the walk. There is no way for a caller to assert a redaction state
- *    that disagrees with reality, because callers do not get to assert it.
+ * 1. An ANCHORED pattern. A credential can sit inside a larger string such as
+ *    `JSON.stringify(record)`, which always begins with `{` or `[`, so every
+ *    pattern is UNANCHORED. `redact.test.ts` asserts the serialized form of a
+ *    record for every shape.
+ * 2. A CLAIMED flag. `redactValue` returns the flag computed by the walk, so no
+ *    caller can assert a redaction state that disagrees with the data.
  */
 
 /**
@@ -125,14 +117,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 /**
  * The bare-string rule: content check first, then the length cap.
  *
- * DELIBERATE DIVERGENCE FROM THE REFERENCE: the reference masks a bare
- * top-level string UNCONDITIONALLY. We do not. Our data browser renders
- * KVStore values that are frequently plain short strings such as `'hello'`,
- * `'en-GB'` or `'active'`, and blanking every one of them would make the
- * browser useless while protecting nothing — a short non-credential-shaped
- * string is not a credential. A bare top-level string therefore gets exactly
- * the same treatment as a nested one: shape check plus length cap, nothing
- * more. `redact.test.ts` pins both halves of that.
+ * A bare top-level string is NOT masked unconditionally: KVStore values are often
+ * plain short strings such as `'en-GB'` or `'active'`, and blanking them all would
+ * make the browser useless while protecting nothing. It gets the same treatment as
+ * a nested string: shape check plus length cap. `redact.test.ts` pins both halves.
  */
 function redactString(value: string): RedactionResult {
 	if (looksSecret(value)) return { value: REDACTED, redacted: true };
