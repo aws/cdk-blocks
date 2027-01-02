@@ -159,6 +159,8 @@ The limit covers the wait for the runtime's answer to the request. It doesn't en
 
 An API request ends before this limit, after about 28 seconds, and its outcome is just as unknown.
 
+Each turn opens a new connection to the AgentCore Runtime, including the TLS handshake. A connection kept from an earlier turn can already be closed on the other side, and a turn sent on it would fail with an unknown outcome.
+
 Only throttled requests (`ThrottlingException`) are sent again automatically. If those retries run out, `stream()` and `resume()` throw that error. Other errors AgentCore answers with, such as `AccessDeniedException` or `RetryableConflictException`, are thrown at once as the AWS SDK error. A server-side `catch` sees the AWS name of these errors; over the RPC wire they reach the client as a `500` without a name.
 
 ## Authorization

@@ -58,6 +58,25 @@ When the time is over, the request gets no answer, or the answer is a 408 or 5xx
 be running. The call then throws `StreamFailed` with a message that says the outcome is unknown. Any other
 answer is thrown as the AWS SDK error.
 
+**Each turn uses its own connection (AWS only).** The `closeConnectionAfterEachRequest` middleware sends
+`Connection: close` with each `InvokeAgentRuntime` request, so no later request uses that connection. The cost
+is a new connection, including the TLS handshake, for every turn.
+
+A reused connection saves that handshake but can fail a turn. The other side may have closed it while the
+process has not read the close yet, for example because its event loop was blocked. The turn sent on it gets
+no answer, which looks the same as a connection lost after the runtime read the turn, so it is not sent again.
+`keepAlive: false` on the HTTP agent is not enough: while requests wait for one of the client's 50
+connections, the agent gives them the connection of a request that has just finished. The header is not part
+of the request signature.
+
+**The ack body is read, not dropped.** `InvokeAgentRuntime` returns its response as a stream, and an unread
+one can keep its connection, one of the client's 50, open. `dispatchTurn` therefore reads it to the end in the
+background, and closes the connection of a body that does not end within 5 seconds. Neither that nor a reset
+while the body is read rejects `stream()` or `resume()`: the runtime has acknowledged the turn by then.
+
+The SDK's `connectionTimeout` is not set, because it also counts the wait for one of the 50 connections.
+The 150-second limit counts that wait too.
+
 **Compute model.** All AgentCore provisioning is kept self-contained in `AgentCoreRuntime`
 (`agentcore-runtime.cdk.ts`) — the co-bundle, the `Runtime`, the shared role's AgentCore trust +
 grants, the container env, and the handler's invoke permission — so it can later fold into a per-BB

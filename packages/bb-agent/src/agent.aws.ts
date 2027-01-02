@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { getConfig, getSdkIdentifiers, installClientUserAgent } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
@@ -131,6 +132,45 @@ function retryOnlyThrottles(client: BedrockAgentCoreClient): void {
 	);
 }
 
+/**
+ * Send each request of `client` on a connection of its own.
+ *
+ * A turn sent on a connection the other side has closed gets no answer, and is not sent again because its
+ * outcome is unknown. `keepAlive: false` on the HTTP agent does not prevent that: while requests wait for one
+ * of the agent's 50 connections, it gives them the connection of a request that has just finished.
+ */
+function closeConnectionAfterEachRequest(client: BedrockAgentCoreClient): void {
+	client.middlewareStack.add(
+		(next) => (args) => {
+			(args.request as { headers: Record<string, string> }).headers.connection = 'close';
+			return next(args);
+		},
+		{ name: 'closeConnectionAfterEachRequest', step: 'build' },
+	);
+}
+
+/** How long a runtime response may take to end before its connection is closed anyway. */
+const RESPONSE_DRAIN_TIMEOUT_MS = 5000;
+
+/**
+ * Read an `InvokeAgentRuntime` response to its end, so that its connection closes.
+ *
+ * The response body is a stream, and a body nobody reads can keep its connection open. The client has
+ * 50, so later turns of the process would wait until one of them closes.
+ *
+ * Runs in the background and never fails: the runtime has accepted the turn by now, so the caller
+ * must get its result whatever happens to the rest of the response.
+ */
+function drainResponse(body: unknown): void {
+	if (!(body instanceof Readable)) return;
+	const timer = setTimeout(() => body.destroy(), RESPONSE_DRAIN_TIMEOUT_MS);
+	timer.unref();
+	// Without a listener, a failed read of a body the SDK has wrapped would end the process.
+	body.on('error', () => {});
+	body.once('close', () => clearTimeout(timer));
+	body.resume();
+}
+
 export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 	private _agentCore?: BedrockAgentCoreClient;
 
@@ -165,6 +205,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			});
 			installClientUserAgent(this._agentCore);
 			retryOnlyThrottles(this._agentCore);
+			closeConnectionAfterEachRequest(this._agentCore);
 		}
 		const body = {
 			prompt: payload.message,
@@ -178,7 +219,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 		const ackTimeout = new AbortController();
 		const timer = setTimeout(() => ackTimeout.abort(), ACK_TIMEOUT_MS);
 		try {
-			await this._agentCore.send(
+			const { response } = await this._agentCore.send(
 				new InvokeAgentRuntimeCommand({
 					agentRuntimeArn: runtimeArn,
 					runtimeSessionId: runtimeSessionIdFor(payload, payload.conversationId ? this.sessionIdFor(payload.conversationId, payload.userId) : undefined),
@@ -188,6 +229,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 				}),
 				{ abortSignal: ackTimeout.signal },
 			);
+			drainResponse(response);
 		} catch (error) {
 			const timedOut = ackTimeout.signal.aborted;
 			if (!timedOut && !(error instanceof SentOnce)) throw error;
