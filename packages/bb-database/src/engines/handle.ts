@@ -59,6 +59,13 @@ export interface CountedRows<T> {
 	rowCount: number;
 }
 
+/** A statement with its own mapping of a failure to the error the caller sees. */
+export interface MappedStatement {
+	sql: string;
+	params: unknown[];
+	refused?: (e: unknown) => unknown;
+}
+
 /**
  * An engine that also reports the affected-row count of a statement together with its rows, so DML with
  * `RETURNING` (or none) counts by what it changed, not by what it returned. The mock's row limit and
@@ -73,6 +80,12 @@ export interface RowCountingEngine extends DatabaseEngine {
 	beginTransaction(modes?: TransactionModes): Promise<TransactionHandle>;
 	queryCounted<T>(sql: string, params?: unknown[]): Promise<CountedRows<T>>;
 	queryCountedInTransaction<T>(handle: TransactionHandle, sql: string, params?: unknown[]): Promise<CountedRows<T>>;
+	/**
+	 * `first`, then `statement`, in a transaction of their own, with as few round trips as the statement
+	 * allows. `undefined` for a statement that cannot be sent this way: nothing has run, and the caller takes the
+	 * steps one by one.
+	 */
+	queryInOneFlight?<T>(first: MappedStatement, statement: MappedStatement): Promise<CountedRows<T>> | undefined;
 }
 
 /**

@@ -134,7 +134,7 @@ import { DatabaseErrors, isBlocksError } from 'aws-cdk-blocks';
 
 | Constant | `error.name` | Thrown when | Retried automatically |
 |---|---|---|---|
-| `DatabaseErrors.ConnectionFailed` | `ConnectionFailedException` | The connection to the cluster failed or was lost (SQLSTATE class `08`), or was never made: the address did not answer, the server certificate was not accepted, or the login was refused. The function's log names which | A lost connection, for a single `query` or `execute`: once, on a fresh connection. Inside a transaction, and for a connection that was never made: no |
+| `DatabaseErrors.ConnectionFailed` | `ConnectionFailedException` | The connection to the cluster failed or was lost (SQLSTATE class `08`), or was never made: the address did not answer, the server certificate was not accepted, or the login was refused. The function's log names which | A lost connection, for a single `query` or `execute`: once, on a fresh connection; on a database from `asUser()` or `asRole()`, only when it is certain that the statement did not run, because it may have been committed. Inside a transaction, and for a connection that was never made: no |
 | `DatabaseErrors.TransactionFailed` | `TransactionFailedException` | The callback threw an error that is not an `ApiError`, a CDK Blocks error or a database error, or a statement reached the transaction after it ended (a promise the callback did not await) | No |
 | `DatabaseErrors.UniqueConstraintViolation` | `UniqueConstraintViolationException` | SQLSTATE `23505` (HTTP 409) | No |
 | `DatabaseErrors.NotNullViolation` | `NotNullViolationException` | A required value is missing: SQLSTATE `23502` (HTTP 400) | No |
@@ -623,7 +623,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 - **Write policies without a `TO` clause.** The app connects as one database role on every request; the user is the claim, not the role.
 - **Errors.** A write that a policy refuses fails with `PermissionDenied` (HTTP 403). A row that a policy hides is not an error: the statement reads or changes no rows.
 - **Transactions.** A scoped database and its block are two objects, so a statement on one is not part of a `transaction()` on the other: a statement on the block inside `app.asUser(user).transaction()` runs without the user.
-- **Cost.** A single statement takes four round trips (`BEGIN`, the claims, the statement, `COMMIT`). Put statements that belong together in one `transaction()`.
+- **Cost.** A single `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `RETURNING` takes one round trip. A statement that returns rows takes two. Each takes one more when the connection was idle for more than five seconds. Through the RDS Data API it takes four calls. A `transaction()` takes three round trips and one for each statement, so use it for statements that belong together, not for speed.
 - **`dsql` clusters** have no Row Level Security; `asUser()` and `asRole()` throw `DatabaseConfigurationError` there.
 - **Local mode** enforces the policies as AWS does.
 
