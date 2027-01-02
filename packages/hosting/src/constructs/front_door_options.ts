@@ -185,7 +185,15 @@ export type CloudFrontDoorFeatures<TDomain = HostingDomainConfig> = {
   monitoring?: HostingMonitoringConfig;
   /** Cookie-based skew protection at the edge. @default \{ enabled: true \} */
   skewProtection?: SkewProtectionConfig;
-  /** CloudFront price class. @default PriceClass.PRICE_CLASS_100 */
+  /**
+   * CloudFront price class: which edge locations serve the app.
+   * `PRICE_CLASS_100` serves only from edge locations in the United States,
+   * Canada, Mexico, Europe, Israel and Türkiye, so viewers elsewhere (Japan,
+   * India, South America, ...) reach a more distant edge. `PRICE_CLASS_200`
+   * covers every region except South America, Australia and New Zealand;
+   * `PRICE_CLASS_ALL` serves from every edge location, at a higher cost.
+   * @default PriceClass.PRICE_CLASS_100
+   */
   priceClass?: PriceClass;
   /** `Content-Security-Policy` header value for the security-headers policy. */
   contentSecurityPolicy?: string;

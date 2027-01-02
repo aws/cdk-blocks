@@ -326,6 +326,26 @@ without `enabled` fails synth.
 | `geoRestriction` | ✓ | – | – | ✓ |
 | `priceClass`, `contentSecurityPolicy`, `ssrDefaultTtl`, `cacheKeyCookies`, `cacheKeyHeaders`, `responseHeadersPolicy`, `quotas`, `serverOrigin` | ✓ | – | – | – |
 
+**Price class.** The CloudFront door defaults to `PriceClass.PRICE_CLASS_100`,
+which serves the app only from edge locations in the United States, Canada,
+Mexico, Europe, Israel and Türkiye. Viewers elsewhere, for example in Japan,
+India or South America, reach a more distant edge. To serve them from nearby
+edges, set `priceClass`:
+
+```ts
+import { PriceClass } from 'aws-cdk-lib/aws-cloudfront';
+
+new HostingConstruct(stack, 'Hosting', {
+  manifest,
+  frontDoor: { features: { priceClass: PriceClass.PRICE_CLASS_ALL } }, // every edge location, highest cost
+});
+```
+
+`PriceClass.PRICE_CLASS_200` is the middle option: it covers every region
+except South America, Australia and New Zealand. See the
+[CloudFront pricing page](https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/)
+for the current list.
+
 AWS WAF creates CLOUDFRONT-scoped web ACLs only in us-east-1, so on the
 CloudFront door `waf: { enabled: true }` deploys only to us-east-1. Synth
 fails with `WafRegionError` when the stack's region is known (an explicit
