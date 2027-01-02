@@ -36,9 +36,10 @@ export type KvKeysProps = {
   store: IKeyValueStore;
   /**
    * The hosting bucket that holds `builds/<id>/...`. At the KVS cutover the
-   * handler tags the OUTGOING build's objects as superseded so the
+   * handler tags the builds that earlier deploys replaced as superseded, so the
    * `DeleteOldBuilds` S3 lifecycle rule can expire them without ever touching
-   * the live build (#480). The handler is granted list + tag (never delete).
+   * the live build or the one a rollback returns to (#480). The handler is
+   * granted list + tag (never delete).
    */
   bucket: IBucket;
   /**
@@ -83,27 +84,30 @@ export class KvKeys extends Construct {
       handler: 'kv_keys_handler_bundle.handler',
       runtime: DEFAULT_NODE_RUNTIME,
       timeout: Duration.minutes(5),
+      // One full vCPU: tagging a large build is CPU-bound.
+      memorySize: 1769,
       logGroup,
     });
 
     // Data-plane KVS access. The handler reads the store's current ETag
-    // (DescribeKeyValueStore) and writes the route-table diff in batches
-    // (UpdateKeys) — the only two actions it calls. Previous state is read from
-    // this custom resource's CloudFormation properties, not from the store, so
-    // no key-read (ListKeys/GetKey) or single-key write (PutKey/DeleteKey) is used.
+    // (DescribeKeyValueStore), writes the route-table diff in batches
+    // (UpdateKeys) and reads its own list of replaced builds (GetKey). Previous
+    // routes are read from this custom resource's CloudFormation properties, not
+    // from the store, so no ListKeys or single-key write (PutKey/DeleteKey) is used.
     handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: [
           'cloudfront-keyvaluestore:DescribeKeyValueStore',
+          'cloudfront-keyvaluestore:GetKey',
           'cloudfront-keyvaluestore:UpdateKeys',
         ],
         resources: [props.store.keyValueStoreArn],
       }),
     );
 
-    // #480: supersede-tagging of the OUTGOING build at cutover, plus clearing
-    // the build-state tag on the INCOMING build. Least privilege: the handler
-    // may LIST and TAG/UNTAG objects under `builds/*` only — it is deliberately
+    // #480: supersede-tagging of replaced builds at cutover, plus clearing the
+    // build-state tag on the INCOMING build. Least privilege: the handler may
+    // LIST and TAG/UNTAG objects under `builds/*` only — it is deliberately
     // granted NO delete-object permission (`DeleteObjectTagging` removes tags,
     // never objects). Actual expiry is done by the S3 `DeleteOldBuilds`
     // lifecycle rule, so a bug in the handler can never delete the live build;

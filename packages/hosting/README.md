@@ -1547,8 +1547,8 @@ const headers = new ResponseHeadersPolicy(stack, 'Headers', {
 ## Build retention & rollback
 
 Each deploy uploads its assets under an immutable `builds/<buildId>/` prefix.
-A build that a later deploy replaced is kept for `storage.buildRetentionDays`
-(default 30) so you can roll back, then expired by an S3 lifecycle rule.
+A replaced build is kept for `storage.buildRetentionDays` (default 30, counted
+from its upload) so you can roll back, then expired by an S3 lifecycle rule.
 
 - The build being served is never expired.
 - `storage.buildRetentionDays` must be at least `skewProtection.maxAge`
@@ -1558,9 +1558,19 @@ A build that a later deploy replaced is kept for `storage.buildRetentionDays`
   `buildRetentionDays`, synth warns that superseded builds may expire before
   your next deploy.
 - The lifecycle rule expires only builds tagged
-  `aws-blocks:build-state=superseded`, which a deploy's cutover sets. Builds
-  uploaded before hosting tagged builds, or left by an aborted or rolled-back
-  deploy, stay untagged and must be removed manually.
+  `aws-blocks:build-state=superseded`. Behind the CloudFront door, a deploy tags
+  the builds that earlier deploys replaced. The build it replaces itself is
+  tagged by the next deploy, because a rollback returns to it.
+- If tagging fails or takes too long, the deploy still succeeds and the next one
+  tries again.
+- Builds uploaded before hosting tagged builds, or left by a deploy that failed
+  before its cutover, stay untagged and must be removed manually.
+- The first update from `@aws-cdk-blocks/hosting` 1.0.0 or earlier still rolls
+  back with that version's code. If that update fails on a site with about
+  12,000 files or more per build, its rollback can time out. Run
+  `aws cloudformation continue-update-rollback` with `--resources-to-skip` and
+  the logical id of the failed custom resource, which contains
+  `RouteStoreKeys`.
 
 ```ts
 new HostingConstruct(stack, 'Hosting', {
