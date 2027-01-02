@@ -361,7 +361,7 @@ describe('the production destroy', { skip }, () => {
   /** The assembly directories of production destroys still in the project. */
   const assemblyDirs = () => readdirSync(join(root, '.cdk-blocks-sandbox')).filter((name) => name.startsWith('destroy-'));
   /** The value of `flag` in a recorded argv. */
-  const valueOf = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
+  const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
 
   /**
    * Run the production destroy in a child, with a CDK app that synthesizes
@@ -442,7 +442,7 @@ describe('the production destroy', { skip }, () => {
     // The assembly this destroy synthesized, then exactly the two stacks by id; no `--all`, and no
     // `--output` or `--context`, which would synthesize again. `--build=`: the CLI would run
     // cdk.json's build command again for an assembly, outside the synth lock.
-    const assembly = valueOf(run.argv, '--app');
+    const assembly = flagValue(run.argv, '--app');
     assert.deepStrictEqual(run.argv, [
       'cdk',
       'destroy',
@@ -461,7 +461,7 @@ describe('the production destroy', { skip }, () => {
     assert.match(cdk, /^assembly-seen$/m);
     const synth = readFileSync(synthLog, 'utf-8').split('\n').filter(Boolean);
     assert.deepStrictEqual(synth.slice(0, 2), ['cdk', 'synth']);
-    assert.strictEqual(valueOf(synth, '--output'), assembly);
+    assert.strictEqual(flagValue(synth, '--output'), assembly);
     // ... which is removed once the stacks are gone.
     assert.deepStrictEqual(assemblyDirs(), [], 'the synthesized assembly is removed');
     // Each stack is looked up in its own Region, and the set is printed in the order CDK deletes it.
@@ -483,14 +483,14 @@ describe('the production destroy', { skip }, () => {
     assert.strictEqual(first.failed, false, first.output);
     assert.strictEqual(second.failed, false, second.output);
     // Two destroys of one checkout never share an assembly: neither can replace the one the other checked.
-    assert.notStrictEqual(valueOf(first.argv, '--app'), valueOf(second.argv, '--app'));
+    assert.notStrictEqual(flagValue(first.argv, '--app'), flagValue(second.argv, '--app'));
     assert.deepStrictEqual(assemblyDirs(), []);
     // quiet: the retry loop reads the retained output, and stops at once on a failure no retry can fix.
     const failing = await runDestroy('live-prod', undefined, { ZZ_FAIL_DESTROY: '1', BLOCKS_LOG_LEVEL: 'quiet' });
     assert.strictEqual(failing.failed, true, failing.output);
     assert.strictEqual(failing.cdkRan, true);
     assert.match(failing.output, /Destroy failed: no AWS Region is set/);
-    assert.ok(![valueOf(first.argv, '--app'), valueOf(second.argv, '--app')].includes(valueOf(failing.argv, '--app')));
+    assert.ok(![flagValue(first.argv, '--app'), flagValue(second.argv, '--app')].includes(flagValue(failing.argv, '--app')));
     assert.deepStrictEqual(assemblyDirs(), [], 'the assembly of a failed destroy is removed too');
     // A refused selection never reaches cdk destroy, and leaves no assembly either.
     const refused = await runDestroy('live-prod', { 'my-blocks-stack-prod': stackArtifact('us-east-1') });
