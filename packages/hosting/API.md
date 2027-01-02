@@ -10,7 +10,10 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 export function cacheTtlEnvVarName(kind: ValueKind): string;
 
 // @public
-export function config<O extends ManagedValueOptions | undefined = undefined>(key: string, options?: O): ConfigValue<ManagedValueOutput<O>>;
+export function config(key: string): ConfigValue<string>;
+
+// @public
+export function config<O extends ManagedValueOptions | undefined>(key: string, options: O): ConfigValue<ManagedValueOutput<O>>;
 
 // @public
 export type ConfigKey = keyof HostingConfigRegistry extends never ? string : Extract<keyof HostingConfigRegistry, string>;
@@ -123,7 +126,10 @@ export function managedValueReplacer(_key: string, value: unknown): unknown;
 export function managedValueReviver(_key: string, value: unknown): unknown;
 
 // @public
-export function secret<O extends ManagedValueOptions | undefined = undefined>(key: string, options?: O): SecretValue<ManagedValueOutput<O>>;
+export function secret(key: string): SecretValue<string>;
+
+// @public
+export function secret<O extends ManagedValueOptions | undefined>(key: string, options: O): SecretValue<ManagedValueOutput<O>>;
 
 // @public
 export type SecretKey = keyof HostingSecretRegistry extends never ? string : Extract<keyof HostingSecretRegistry, string>;

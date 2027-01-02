@@ -93,21 +93,31 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 		const typeOnly = async (
 			options: { schema?: StandardSchemaV1<unknown, Date> },
 			widened: ManagedValueOptions,
+			maybe: { schema: StandardSchemaV1<unknown, Date> } | undefined,
 		) => {
 			// @ts-expect-error a type argument is not a schema
 			config<Date>('X');
 			// @ts-expect-error a type argument is not a schema
 			secret<Date>('X');
+			// @ts-expect-error a type argument does not stand in for the options
+			config<{ schema: StandardSchemaV1<unknown, Date> }>('X');
+			// @ts-expect-error a type argument does not stand in for the options
+			secret<{ schema: StandardSchemaV1<unknown, Date> }>('X');
 			// @ts-expect-error no schema, so the value is a string
 			const annotated: ConfigValue<Date> = config('X');
 			// @ts-expect-error the schema can be absent, so the value can be a string
 			const onlyDate: Date = await getConfig(config('X', options));
 			const either: Date | string = await getSecret(secret('X', options));
+			// @ts-expect-error the options can be absent, so the value can be a string
+			const maybeConfig: Date = await getConfig(config('X', maybe));
+			// @ts-expect-error the options can be absent, so the value can be a string
+			const maybeSecret: Date = await getSecret(secret('X', maybe));
+			const maybeEither: Date | string = await getConfig(config('X', maybe));
 			// @ts-expect-error the options can hold a schema of any type
 			const onlyString: string = await getConfig(config('X', widened));
 			const omitted: string = await getConfig(config('X', undefined));
 			const inline: Date = await getConfig(config('X', { schema: z.coerce.date() }));
-			return [annotated, onlyDate, either, onlyString, omitted, inline];
+			return [annotated, onlyDate, either, maybeConfig, maybeSecret, maybeEither, onlyString, omitted, inline];
 		};
 		assert.ok(typeOnly);
 	});
