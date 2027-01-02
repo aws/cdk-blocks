@@ -6,10 +6,10 @@ import { trackCommand } from '../telemetry/trackCommand.js';
 import { getCdkTelemetryEnv } from './cdk-telemetry-env.js';
 import { type DeploymentTargetOptions, deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
 import { assertAwsCredentials } from './preflight-credentials.js';
-import { createCdkOutput } from './cdk-output.js';
+import { createCdkOutput, synthWarnings } from './cdk-output.js';
 import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
-import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
+import { BLOCKS_SANDBOX_DIR, DESTROY_SYNTH_CONTEXT_KEY } from '../common/constants.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ignoreClosedOutput, log } from './log.js';
@@ -102,11 +102,16 @@ export async function deployedStackExists(options: DeployedStackOptions): Promis
 }
 
 /**
- * CDK context every synth of a destroy passes: a destroy doesn't deploy the
- * frontend, so `Hosting` reuses an existing frontend build instead of running
- * `buildCommand` and the framework build (see common/frontend-build.ts).
+ * CDK context the production destroy's synth passes: a destroy doesn't deploy
+ * the frontend, so `Hosting` reuses an existing frontend build instead of running
+ * `buildCommand` and the framework build (see common/frontend-build.ts), and a
+ * stack name that only a deploy must refuse does not stop it (see
+ * {@link DESTROY_SYNTH_CONTEXT_KEY}).
  */
-export const DESTROY_SYNTH_CONTEXT: readonly string[] = ['--context', `${REUSE_FRONTEND_BUILD_CONTEXT}=true`];
+export const DESTROY_SYNTH_CONTEXT: readonly string[] = [
+  '--context', `${REUSE_FRONTEND_BUILD_CONTEXT}=true`,
+  '--context', `${DESTROY_SYNTH_CONTEXT_KEY}=true`,
+];
 
 /**
  * The prefix of the directory, inside the project's {@link BLOCKS_SANDBOX_DIR},
@@ -251,28 +256,37 @@ export function selectProductionStacks(
 
 /**
  * Synthesize the production app once into `assemblyDir` and return its
- * top-level stacks.
+ * top-level stacks. A warning never stops the destroy, also in strict mode. An
+ * error annotation does: a failed context lookup is one, and the app then
+ * synthesizes with a placeholder value, so a stack that depends on the
+ * production stack can be missing from the assembly.
  */
 function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.ProcessEnv, assemblyDir: string): AssemblyStackNode[] {
   // A synth stages the frontend in directories every command of the checkout shares (see synth-lock.ts).
   const synthLock = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run destroy');
   try {
     // runCapture (cross-platform, captures stderr): the synth's own output is not the destroy's.
-    runCapture(
+    const { stderr } = runCapture(
       'npx',
       [
         'cdk', 'synth',
         '--quiet',
+        '--strict=false',
         '--output', assemblyDir,
         '--context', `projectRoot=${options.projectRoot}`,
         ...DESTROY_SYNTH_CONTEXT,
       ],
       { cwd: options.projectRoot, env: cdkEnv },
     );
+    const warnings = synthWarnings(stderr);
+    if (warnings) log.warn(warnings);
   } catch (e) {
     const stderr = e instanceof Error && 'stderr' in e ? String(e.stderr ?? '') : '';
     const detail = stderr || (e instanceof Error ? e.message : String(e));
-    throw new Error(`Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail}`);
+    throw new Error(
+      `Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail.trimEnd()}\n` +
+        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`,
+    );
   } finally {
     synthLock.release();
   }

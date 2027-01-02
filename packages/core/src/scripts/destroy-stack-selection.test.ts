@@ -57,7 +57,9 @@ before(() => {
       // record their argv, environment and working directory in synth.log, not in argv.log; synths.log gets a line per synth.
       `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\necho synth >> "${synthsLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
-        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0;;\nesac\n` +
+        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\n` +
+        // What the synth writes to stderr, and its exit status.
+        `if [ -n "$ZZ_SYNTH_STDERR" ]; then printf '%s\\n' "$ZZ_SYNTH_STDERR" >&2; fi\nexit "\${ZZ_SYNTH_EXIT:-0}";;\nesac\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --app ]; then ` +
         `{ /bin/cat "$a/manifest.json" 2>/dev/null || printf missing; echo; } >> "${deletedLog}"; fi; prev=$a; done\n` +
         `echo "cwd=$PWD" > "${cdkLog}"\n` +
@@ -359,7 +361,7 @@ describe('the production destroy', { skip }, () => {
   /** The assembly directories of production destroys still in the project. */
   const assemblyDirs = () => readdirSync(join(root, '.cdk-blocks-sandbox')).filter((name) => name.startsWith('destroy-'));
   /** The value of `flag` in a recorded argv. */
-  const valueOf = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
+  const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
 
   /**
    * Run the production destroy in a child, with a CDK app that synthesizes
@@ -440,7 +442,7 @@ describe('the production destroy', { skip }, () => {
     // The assembly this destroy synthesized, then exactly the two stacks by id; no `--all`, and no
     // `--output` or `--context`, which would synthesize again. `--build=`: the CLI would run
     // cdk.json's build command again for an assembly, outside the synth lock.
-    const assembly = valueOf(run.argv, '--app');
+    const assembly = flagValue(run.argv, '--app');
     assert.deepStrictEqual(run.argv, [
       'cdk',
       'destroy',
@@ -459,7 +461,7 @@ describe('the production destroy', { skip }, () => {
     assert.match(cdk, /^assembly-seen$/m);
     const synth = readFileSync(synthLog, 'utf-8').split('\n').filter(Boolean);
     assert.deepStrictEqual(synth.slice(0, 2), ['cdk', 'synth']);
-    assert.strictEqual(valueOf(synth, '--output'), assembly);
+    assert.strictEqual(flagValue(synth, '--output'), assembly);
     // ... which is removed once the stacks are gone.
     assert.deepStrictEqual(assemblyDirs(), [], 'the synthesized assembly is removed');
     // Each stack is looked up in its own Region, and the set is printed in the order CDK deletes it.
@@ -481,14 +483,14 @@ describe('the production destroy', { skip }, () => {
     assert.strictEqual(first.failed, false, first.output);
     assert.strictEqual(second.failed, false, second.output);
     // Two destroys of one checkout never share an assembly: neither can replace the one the other checked.
-    assert.notStrictEqual(valueOf(first.argv, '--app'), valueOf(second.argv, '--app'));
+    assert.notStrictEqual(flagValue(first.argv, '--app'), flagValue(second.argv, '--app'));
     assert.deepStrictEqual(assemblyDirs(), []);
     // quiet: the retry loop reads the retained output, and stops at once on a failure no retry can fix.
     const failing = await runDestroy('live-prod', undefined, { ZZ_FAIL_DESTROY: '1', BLOCKS_LOG_LEVEL: 'quiet' });
     assert.strictEqual(failing.failed, true, failing.output);
     assert.strictEqual(failing.cdkRan, true);
     assert.match(failing.output, /Destroy failed: no AWS Region is set/);
-    assert.ok(![valueOf(first.argv, '--app'), valueOf(second.argv, '--app')].includes(valueOf(failing.argv, '--app')));
+    assert.ok(![flagValue(first.argv, '--app'), flagValue(second.argv, '--app')].includes(flagValue(failing.argv, '--app')));
     assert.deepStrictEqual(assemblyDirs(), [], 'the assembly of a failed destroy is removed too');
     // A refused selection never reaches cdk destroy, and leaves no assembly either.
     const refused = await runDestroy('live-prod', { 'my-blocks-stack-prod': stackArtifact('us-east-1') });
@@ -514,6 +516,55 @@ describe('the production destroy', { skip }, () => {
       /reports-prod, live-prod-CfMonitoring-9f8e7d6c depend on live-prod, and `npm run destroy` deletes only live-prod and the CloudFront monitoring stack that Hosting adds for it; nothing was deleted\. Delete reports-prod, live-prod-CfMonitoring-9f8e7d6c first, then re-run `npm run destroy`\./,
     );
     assert.deepStrictEqual(lookups, [], 'no stack is looked up once the selection is refused');
+  });
+
+  it('prints the warnings of the synth, which do not stop it in strict mode', async () => {
+    const warning = 'WARNING the app is risky (Construct Annotations)\n   live-prod/Thing';
+    const run = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: warning, BLOCKS_LOG_LEVEL: 'normal' });
+    assert.strictEqual(run.failed, false, run.output);
+    assert.strictEqual(run.cdkRan, true);
+    assert.ok(run.output.includes(warning), run.output);
+    const synth = readFileSync(synthLog, 'utf-8').split('\n');
+    assert.ok(synth.includes('--strict=false'), synth.join(' '));
+    // An error annotation must still fail the synth.
+    assert.ok(!synth.includes('--ignore-errors'), synth.join(' '));
+    // Colored, as with FORCE_COLOR.
+    const colored = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: `\x1b[33m${warning}\x1b[39m` });
+    assert.ok(colored.output.includes(warning), colored.output);
+    const quiet = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: warning, BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.doesNotMatch(quiet.output, /WARNING/);
+    // Other output of the synth is not the destroy's, with or without a warning.
+    const bundled = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: 'Bundling asset live-prod/Fn...' });
+    assert.doesNotMatch(bundled.output, /Bundling/);
+    const older = '[Warning at /live-prod/Other] the app is old';
+    const mixed = await runDestroy('live-prod', undefined, {
+      ZZ_SYNTH_STDERR: `Bundling asset live-prod/Fn...\ncdk-blocks/index.cdk.ts:3:1\n${warning}\nfrom the app\n${older}\nNOTICES`,
+    });
+    assert.ok(mixed.output.includes(`cdk-blocks/index.cdk.ts:3:1\n${warning}\n${older}\n`), mixed.output);
+    assert.doesNotMatch(mixed.output, /Bundling|from the app|NOTICES/);
+  });
+
+  it('stops, deletes nothing and says what to do when the synth fails', async () => {
+    // The manifest is there and names a deployed stack: only the exit status stops the destroy.
+    const error = 'ERROR the app is wrong (Construct Annotations)\n   live-prod/Thing\nSynthesis finished with errors';
+    const run = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: error, ZZ_SYNTH_EXIT: '1', BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.strictEqual(run.failed, true, run.output);
+    assert.strictEqual(run.cdkRan, false);
+    assert.deepStrictEqual(lookups, []);
+    assert.ok(run.output.includes(`so nothing was deleted: ${error}\nFix the error, then run \`npm run destroy\` again.`), run.output);
+    assert.deepStrictEqual(assemblyDirs(), []);
+  });
+
+  it('deletes a stack whose name starts with aws, also in strict mode', async () => {
+    const warning = "WARNING Stack name 'aws-shop-prod' starts with 'aws'. (Construct Annotations)\n   aws-shop-prod";
+    const run = await runDestroy('aws-shop-prod', undefined, { ZZ_SYNTH_STDERR: warning, CDK_STRICT: 'true' }, ['aws-shop-prod']);
+    assert.strictEqual(run.failed, false, run.output);
+    assert.ok(run.output.includes(warning), run.output);
+    assert.ok(run.argv.includes('destroy') && run.argv.includes('aws-shop-prod'), run.argv.join(' '));
+    // With this context the name is a warning and not an error (see blocks-stack.test.ts).
+    const synth = readFileSync(synthLog, 'utf-8').split('\n');
+    assert.strictEqual(synth[synth.indexOf('destroySynth=true') - 1], '--context', synth.join(' '));
+    assert.ok(synth.includes('--strict=false'), synth.join(' '));
   });
 
   it('finishes a teardown that left the monitoring stack behind', async () => {

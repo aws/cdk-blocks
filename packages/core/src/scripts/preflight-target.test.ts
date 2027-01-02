@@ -87,7 +87,7 @@ mock.module(moduleUrl('deploy-stream'), {
 mock.module(moduleUrl('run-command'), {
   namedExports: {
     runSync: (_command, _args, options) => reachedCdk(options.env),
-    runCapture: () => '',
+    runCapture: () => ({ stdout: '', stderr: '' }),
     spawnCommand: () => { throw new Error('unexpected watch process'); },
     spawnShellCommand: () => { throw new Error('unexpected dev server process'); },
   },

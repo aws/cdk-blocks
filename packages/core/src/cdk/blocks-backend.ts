@@ -9,6 +9,7 @@ import { CfnGroup } from 'aws-cdk-lib/aws-resourcegroups';
 import { Construct, type IConstruct } from 'constructs';
 import { API_COMPUTE_ID_KEY, API_NAMESPACE_COMPUTES_KEY, MAX_API_NAMESPACE_COMPUTES_BYTES } from '../api-placement.js';
 import { registerBuiltinRoutes } from '../builtin-routes.js';
+import { DESTROY_SYNTH_CONTEXT_KEY } from '../common/constants.js';
 import { validateAllowedOrigins } from '../cors.js';
 import { addOrphanedBaselineCheck } from './baselines.js';
 import type { BlocksDefaults } from './blocks-defaults.js';
@@ -230,16 +231,21 @@ export function assertBlocksDefaults(
 // CloudFormation reports such a name only after it has created other resources, so it is refused at synth.
 // An error annotation, not a throw: `cdk synth`, `cdk diff` and `cdk deploy` stop on it, while `cdk destroy`
 // and `cdk ls` do not check annotations, so a stack that such a deploy left behind can still be destroyed.
+// `npm run destroy` synthesizes first and would stop on the error, so its synth gets a warning.
 function checkStackNameAllowsResourceGroups(scope: Construct, stackName: string, groupPrefix: string): void {
 	if (!/^aws/i.test(stackName)) return;
-	cdk.Annotations.of(scope).addError(
+	const message =
 		`Stack name '${stackName}' starts with 'aws'. AWS CDK Blocks names two AWS Resource Groups after the stack ` +
-			`('${groupPrefix}-resources' and '${groupPrefix}-settings'), and AWS Resource Groups refuses a group name ` +
-			"that starts with 'AWS' in any letter case, so the deploy would fail in CloudFormation. " +
-			'AWS Systems Manager refuses the same prefix for the parameters that blocks name after the stack. ' +
-			"Use a stack name that does not start with 'aws'. In an app made by create-blocks-app, change " +
-			'"stackId" in .cdk-blocks/config.json, for example with the prefix \'app-\'.',
-	);
+		`('${groupPrefix}-resources' and '${groupPrefix}-settings'), and AWS Resource Groups refuses a group name ` +
+		"that starts with 'AWS' in any letter case, so the deploy would fail in CloudFormation. " +
+		'AWS Systems Manager refuses the same prefix for the parameters that blocks name after the stack. ' +
+		"Use a stack name that does not start with 'aws'. In an app made by create-blocks-app, change " +
+		'"stackId" in .cdk-blocks/config.json, for example with the prefix \'app-\'.';
+	if (scope.node.tryGetContext(DESTROY_SYNTH_CONTEXT_KEY) === 'true') {
+		cdk.Annotations.of(scope).addWarningV2('blocks:stack:reserved-name-prefix', message);
+	} else {
+		cdk.Annotations.of(scope).addError(message);
+	}
 }
 
 /**

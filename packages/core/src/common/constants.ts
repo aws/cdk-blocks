@@ -79,3 +79,11 @@ export const LEGACY_BLOCKS_BACKEND_DIR = 'aws-blocks';
  * Double-underscore-prefixed to mark it an internal field.
  */
 export const BLOCKS_BUILD_ID_CONFIG_KEY = '__blocksBuildId';
+
+/**
+ * CDK context key `npm run destroy` sets to `true` on its synth, which deploys
+ * nothing. A check that refuses something only because its deploy would fail, and
+ * that leaves the assembly complete, reports a warning instead of an error under
+ * it, so the stack can still be deleted.
+ */
+export const DESTROY_SYNTH_CONTEXT_KEY = 'destroySynth';
