@@ -275,11 +275,11 @@ export class ApiGatewayConstruct extends Construct {
     }
     // Redirect sources first: each routes to the asset proxy, which answers the
     // redirect with the CloudFront door's semantics (first match, wildcard tail
-    // spliced). A source with an inner wildcard has no route form.
+    // spliced). A source with an inner wildcard or a trailing slash has no route form.
     const unroutedRedirects: string[] = [];
     for (const r of plan.routes.redirects) {
       const path = globToProxyPath(r.source);
-      if (path !== null && path.includes('*')) {
+      if (path !== null && (path.includes('*') || (path !== '/' && path.endsWith('/')))) {
         unroutedRedirects.push(r.source);
         continue;
       }
@@ -299,8 +299,15 @@ export class ApiGatewayConstruct extends Construct {
       const path = globToProxyPath(entry.pattern);
       if (path === null || seen.has(path) || backendPaths.has(path)) continue;
       if (path.startsWith('/cdk-blocks/') || path.startsWith('/aws-blocks/')) continue; // backend owns these
+      // No HTTP API path ends in a slash: the default serves the home page under a base path.
+      if (path !== '/' && path.endsWith('/')) {
+        if (path !== `${trimTrailingSlashes(plan.policies.basePath ?? '')}/`) inexpressible.push(entry.pattern);
+        continue;
+      }
       seen.add(path);
-      this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: integrationForKind(entry.kind) });
+      // A form can post to the home page, which only the server answers.
+      const methods = path === '/' && serverIntegration ? [HttpMethod.GET, HttpMethod.HEAD] : [HttpMethod.ANY];
+      this.api.addRoutes({ path, methods, integration: integrationForKind(entry.kind) });
     }
     warnInexpressibleRoutes(this, 'API Gateway', inexpressible);
     // Behind a server default, a redirect with no route reaches the server, not the proxy.
@@ -354,8 +361,8 @@ export class ApiGatewayConstruct extends Construct {
 
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:RouteNotExpressible`) for route-table
- * patterns API Gateway has no path form for (a wildcard inside a segment):
- * the door's default integration serves them instead.
+ * patterns API Gateway has no path form for (a wildcard inside a segment, or a
+ * trailing slash on an HTTP API): the door's default integration serves them instead.
  *
  * @internal Framework-only.
  */
@@ -363,7 +370,7 @@ export const warnInexpressibleRoutes = (scope: Construct, door: string, patterns
   if (patterns.length === 0) return;
   Annotations.of(scope).addWarningV2(
     '@aws-cdk-blocks/hosting:RouteNotExpressible',
-    `The ${door} front door can't express these route patterns (a wildcard inside a path segment), so its default ` +
+    `The ${door} front door can't express these route patterns (a wildcard inside a path segment, or a trailing slash), so its default ` +
       `integration serves them: ${patterns.join(', ')}.`,
   );
 };
@@ -371,9 +378,10 @@ export const warnInexpressibleRoutes = (scope: Construct, door: string, patterns
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:RedirectNotExpressible`) for redirect
  * sources API Gateway has no path form for (a wildcard inside a segment, e.g.
- * `/old/*.html`) on a door whose default integration is the server: no route
- * sends them to the asset proxy, which applies redirects, so the server
- * answers those requests instead (typically a 404).
+ * `/old/*.html`, or a trailing slash on an HTTP API) on a door whose default
+ * integration is the server: no route sends them to the asset proxy, which
+ * applies redirects, so the server answers those requests instead (typically a
+ * 404).
  *
  * @internal Framework-only.
  */
@@ -381,7 +389,7 @@ export const warnUnroutedRedirects = (scope: Construct, door: string, sources: r
   if (sources.length === 0) return;
   Annotations.of(scope).addWarningV2(
     '@aws-cdk-blocks/hosting:RedirectNotExpressible',
-    `The ${door} front door can't route these redirect sources (a wildcard inside a path segment), so the redirects ` +
+    `The ${door} front door can't route these redirect sources (a wildcard inside a path segment, or a trailing slash), so the redirects ` +
       `never apply and the server answers those requests: ${sources.join(', ')}. Use a whole trailing segment ` +
       "(`/path/*`), or the CloudFront or ALB door.",
   );

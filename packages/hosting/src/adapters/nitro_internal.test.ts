@@ -3,6 +3,8 @@
 
 import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -20,6 +22,8 @@ import {
 import { IPX_LAMBDA_HANDLER_SOURCE, IPX_LAMBDA_PACKAGE_JSON } from './ipx_lambda_template.js';
 import { looksLikeSvg } from './ipx_allowlist.js';
 import { getProjectPackageInfo } from './shared/package_info.js';
+import { withBuildProfile } from './shared/build_profile.js';
+import type { DeployManifest } from '../manifest/types.js';
 
 /**
  * Regression tests for the Nitro adapter internals that have caused
@@ -361,6 +365,98 @@ void describe('patchNitroHandlerForApiGateway — the installed nitropack handle
       });
     }
   }
+});
+
+/**
+ * A deployed `node-server` function has Nitro's server but not its public
+ * files. This builds an app with the nitropack installed for the Nuxt test app
+ * and runs the server the adapter deploys, without those files.
+ */
+void describe('nitroAdapter — a node-server build without its public files', () => {
+  const nuxtTestApp = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../../../test-apps/hosting-ssr-nuxt',
+  );
+  const servers: ChildProcess[] = [];
+  let projectDir: string;
+  let manifest: DeployManifest;
+  let deployed: string;
+  let preview: string;
+
+  /** Start the server in `dir` on a free port and return its URL. */
+  const start = async (dir: string): Promise<string> => {
+    const server = spawn(process.execPath, ['index.mjs'], {
+      cwd: dir,
+      env: { ...process.env, PORT: '0', HOST: '127.0.0.1' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    servers.push(server);
+    const [output] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(20_000) });
+    const url = String(output).match(/http:\/\/[\d.:]+/)?.[0];
+    assert.ok(url, `no URL in the server's output: ${output}`);
+    return url;
+  };
+
+  before(async () => {
+    const nitropack = getProjectPackageInfo('nitropack', nuxtTestApp);
+    assert.ok(nitropack, `nitropack is not installed for ${nuxtTestApp}; run npm ci at the repo root`);
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nitro2-node-server-'));
+    fs.mkdirSync(path.join(projectDir, 'node_modules'));
+    fs.symlinkSync(nitropack.rootPath, path.join(projectDir, 'node_modules', 'nitropack'), 'junction');
+    writeFile(path.join(projectDir, 'package.json'), JSON.stringify({ type: 'module', dependencies: { nitropack: '*' } }));
+    writeFile(
+      path.join(projectDir, 'nitro.config.ts'),
+      `export default { srcDir: 'server', compatibilityDate: '2025-07-15', prerender: { routes: ['/', '/blog'] } };`,
+    );
+    for (const page of ['index', 'blog']) {
+      writeFile(
+        path.join(projectDir, 'server', 'routes', `${page}.ts`),
+        `export default defineEventHandler(() => '<h1>${page} ' + (import.meta.prerender ? 'built' : 'live') + '</h1>');`,
+      );
+    }
+    writeFile(path.join(projectDir, 'server', 'public', 'my file.txt'), 'a public file');
+    const write = mock.method(process.stderr, 'write', () => true);
+    try {
+      manifest = withBuildProfile({ serverInvoke: 'http-api' }, () =>
+        nitroAdapter({
+          projectDir,
+          buildCommand: [process.execPath, path.join(nitropack.rootPath, 'dist', 'cli', 'index.mjs'), 'build'],
+        }),
+      );
+    } finally {
+      write.mock.restore();
+    }
+    assert.ok(fs.existsSync(path.join(projectDir, '.output', 'public', 'index.html')), 'the home page is prerendered');
+    fs.cpSync(manifest.compute.default.bundle, path.join(projectDir, 'function'), { recursive: true });
+    deployed = await start(path.join(projectDir, 'function'));
+    preview = await start(path.join(projectDir, '.output', 'server'));
+  });
+  after(() => {
+    for (const server of servers) server.kill();
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  void it('sends the prerendered home page to S3 behind an HTTP API', () => {
+    assert.ok(manifest.routes.some((route) => route.pattern === '/' && route.target === 'static'));
+  });
+
+  for (const [url, page] of [
+    ['/', 'index'],
+    ['/blog', 'blog'],
+    ['/blog/', 'blog'],
+  ]) {
+    void it(`renders ${url} when it reaches the function`, async () => {
+      const response = await fetch(`${deployed}${url}`);
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(await response.text(), `<h1>${page} live</h1>`);
+      assert.strictEqual((await fetch(`${deployed}${url}`, { method: 'HEAD' })).status, 200);
+    });
+  }
+
+  void it('still serves the files that are there (a local preview of the build)', async () => {
+    assert.strictEqual(await (await fetch(`${preview}/`)).text(), '<h1>index built</h1>');
+    assert.strictEqual(await (await fetch(`${preview}/my%20file.txt`)).text(), 'a public file');
+  });
 });
 
 /**

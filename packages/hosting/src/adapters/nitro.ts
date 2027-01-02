@@ -657,6 +657,16 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     }
   }
 
+  // Nitro 2's `node-server` build serves `.output/public` itself, and the
+  // deployed function has no copy of it.
+  const servesPublicFiles = resolvedPreset === 'node-server' && !nitro3Build;
+  if (servesPublicFiles && !patchNitroPublicAssetLookup(serverDir)) {
+    process.stderr.write(
+      '⚠️  Could not find the public file lookup in the Nitro server bundle. ' +
+        'A public file or prerendered page that reaches the server function gets an error instead.\n',
+    );
+  }
+
   return buildManifest({
     preset: resolvedPreset,
     serverDir,
@@ -669,6 +679,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     ipxBaseURL,
     imageDomains,
     basePath,
+    homePageFromS3: servesPublicFiles && profile.serverInvoke === 'http-api',
   });
 };
 
@@ -1479,6 +1490,8 @@ const buildManifest = (input: {
   imageDomains?: string[];
   /** Normalized `app.baseURL` (Nuxt), if set. Maps to `manifest.basePath`. */
   basePath?: string;
+  /** See {@link buildRoutes}. */
+  homePageFromS3: boolean;
 }): DeployManifest => {
   const {
     preset,
@@ -1492,6 +1505,7 @@ const buildManifest = (input: {
     ipxBaseURL,
     imageDomains,
     basePath,
+    homePageFromS3,
   } = input;
 
   // Default the IPX base URL to @nuxt/image's `/_ipx` convention.
@@ -1518,6 +1532,7 @@ const buildManifest = (input: {
       routeRules,
       !!imageOptBundle || imageEndpointWithoutFunction === true,
       effectiveIpxBaseURL,
+      homePageFromS3,
     ),
   };
 
@@ -1728,12 +1743,14 @@ const withoutTrailingSlashes = (url: string): string => {
  * @param ipxBaseURL Path the image-opt Lambda is mounted at when
  *   `hasImageOptimization` is true. Defaults to `/_ipx`; users override
  *   via `runtimeConfig.ipx.baseURL` in nuxt.config.
+ * @param homePageFromS3 Route a prerendered `/` to S3 without a route rule on it.
  */
 const buildRoutes = (
   publicDir: string,
   routeRules: Record<string, NitroRouteRule>,
   hasImageOptimization: boolean,
   ipxBaseURL: string,
+  homePageFromS3: boolean,
 ): RouteBehavior[] => {
   const routes: RouteBehavior[] = [];
   const seenPatterns = new Set<string>();
@@ -1832,7 +1849,12 @@ const buildRoutes = (
     for (const htmlFile of walkHtmlFiles(publicDir)) {
       const rel = path.relative(publicDir, htmlFile).replace(/\\/g, '/');
       const urlPath = htmlFileToUrlPath(rel);
-      if (urlPath === '/') continue;
+      if (urlPath === '/') {
+        // No subtree row: the root's subtree is the whole site. Under a cache
+        // rule the server renders the page through the ISR cache.
+        if (homePageFromS3 && !ruleUsesCache(routeRules['/'] ?? {})) addRoute({ pattern: '/', target: 'static' });
+        continue;
+      }
       // Inside an ISR/SWR subtree, a page an explicit `prerender: true` rule
       // freezes keeps its own rows (`exact`), so it's still served frozen from
       // S3 and isn't merged into a server wildcard. Pages prerendered only
@@ -2236,4 +2258,40 @@ export const patchNitroHandlerForApiGateway = (serverDir: string): void => {
         ', ',
       )}).\n`,
   );
+};
+
+/**
+ * Make the static handler of a Nitro 2 server ignore a public file that isn't
+ * on disk. The handler looks a file up in a list made at build time, sets the
+ * file's `Content-Length`, and only then fails to read it: the error page goes
+ * out with the wrong length, which crashes the Lambda Web Adapter. With the
+ * file ignored, the server renders the page or answers an ordinary 404. A file
+ * that is on disk (a local preview of the same build) is still served.
+ *
+ * @returns `false` when the bundle has the handler but not the expected lookup.
+ * @internal
+ */
+export const patchNitroPublicAssetLookup = (serverDir: string): boolean => {
+  // `for (const _id of [id + encoding, joinURL(id, "index.html" + encoding)]) { const _asset = getAsset(_id);`
+  const lookupRe = /(["'`]index\.html["'`]\s*\+\s*[\w$]+\s*\)\s*\]\s*\)\s*\{\s*(?:const|let|var)\s+[\w$]+\s*=\s*)([\w$]+\([\w$]+\))/;
+  let hasStaticHandler = false;
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const source = fs.readFileSync(file, 'utf-8');
+    if (source.includes('blocksOnDisk')) return true;
+    hasStaticHandler ||= /\{\s*gzip:\s*["'`]\.gz["'`]/.test(source);
+    if (!lookupRe.test(source)) continue;
+    // `asset.path` is relative to the server directory.
+    const toServerDir = path.relative(path.dirname(file), serverDir).replace(/\\/g, '/') || '.';
+    fs.writeFileSync(
+      file,
+      `import { existsSync as blocksExistsSync } from 'node:fs';
+import { fileURLToPath as blocksFileURLToPath } from 'node:url';
+const blocksServerDir = blocksFileURLToPath(new URL('${toServerDir}/', import.meta.url));
+const blocksOnDisk = (asset) => (asset && blocksExistsSync(blocksServerDir + asset.path) ? asset : undefined);
+${source.replace(lookupRe, '$1blocksOnDisk($2)')}`,
+      'utf-8',
+    );
+    return true;
+  }
+  return !hasStaticHandler;
 };
