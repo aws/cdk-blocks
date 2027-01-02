@@ -2027,6 +2027,25 @@ describe('increment', () => {
 		);
 		await rejects(store.increment('a', 'count'), KVStoreErrors.ItemTooLarge);
 	});
+
+	test('mock increment sizes the item by DynamoDB rules, not JSON length', async () => {
+		// A list of zeros costs 3 bytes per element in DynamoDB and 2 in JSON text.
+		// DynamoDB size of the stored item: '_bkv_pk' (7) + 'k' (1) + 'list' (4) +
+		// 3 + 3 per zero + 'pad' (3) + the pad; the increment adds 'count' (5) + 1 (2).
+		const zeros = 100_000;
+		const pad = (extra: number) => 'x'.repeat(409_600 - 25 - 3 * zeros + extra);
+		const value = (extra: number) => ({ list: new Array<number>(zeros).fill(0), pad: pad(extra) });
+		assert.ok(Buffer.byteLength(JSON.stringify(value(1)), 'utf8') < 400 * 1024);
+
+		const atLimit = mockStore('kv');
+		await atLimit.put('k', value(0));
+		assert.equal(await atLimit.increment('k', 'count'), 1);
+
+		const over = mockStore('kv2');
+		await over.put('k', value(1));
+		await rejects(over.increment('k', 'count'), KVStoreErrors.ItemTooLarge);
+		assert.equal((await over.get('k')).count, undefined);
+	});
 });
 
 // ── appendToList ────────────────────────────────────────────────────────────

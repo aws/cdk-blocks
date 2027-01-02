@@ -382,7 +382,7 @@ export class KVStore<
 		const current = existing?.[plan.field];
 		const value = (typeof current === 'number' ? current : 0) + plan.by;
 		const item: Item = { ...(existing ?? plan.keyAttrs), [plan.field]: value };
-		const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+		const bytes = dynamoItemSize(item);
 		if (bytes > MAX_ITEM_BYTES) {
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}

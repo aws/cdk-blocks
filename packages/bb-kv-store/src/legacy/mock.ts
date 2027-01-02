@@ -8,6 +8,7 @@ import { getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { blocksError, conditionalCheckFailed, KVStoreErrors, KVStoreMessages } from '../errors.js';
 import { compareByBaseKey, decodeCursor, type Item, normalizeLimit, orderedResults, presentOptions } from '../item.js';
+import { dynamoItemSize } from '../item-size.js';
 import { loadReleaseFile, saveReleaseFile } from '../mock-file.js';
 import type {
 	Entry,
@@ -134,7 +135,7 @@ export class LegacyKVStore<T = string> extends Scope {
 	 */
 	async put(key: string, value: T, options?: LegacyKVStorePutOptions<T>): Promise<void> {
 		const write = await releaseWrite(this.schema, key, value, presentOptions(options));
-		const bytes = Buffer.byteLength(JSON.stringify(write.item), 'utf8');
+		const bytes = dynamoItemSize(write.item);
 		if (bytes > MAX_ITEM_BYTES) {
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}

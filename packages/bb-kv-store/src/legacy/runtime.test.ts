@@ -344,6 +344,19 @@ describe('mock: put writes as a release up to 0.4.0 writes', () => {
 		assert.equal(await old.get('k'), null);
 		assert.equal(await free.get('k'), null);
 	});
+
+	test('legacy mock put accepts an item up to 400 KB by DynamoDB size', async () => {
+		// The value's JSON text escapes each quote, and the JSON text of the item
+		// escapes it again, so the item's JSON length is about twice its DynamoDB
+		// size: 'pk' (2) + 'k' (1) + 'value' (5) + the JSON text of the value.
+		const quotes = '"'.repeat((409_600 - 10) / 2);
+		const old = new LegacyKVStore<string>(testScope(), 'prefs');
+		assert.ok(Buffer.byteLength(JSON.stringify({ pk: 'k', value: JSON.stringify(quotes) }), 'utf8') > 400 * 1024);
+		await old.put('k', quotes);
+		assert.equal(await old.get('k'), quotes);
+		await rejects(() => old.put('k', `${quotes}x`), KVStoreErrors.ItemTooLarge);
+		assert.equal(await old.get('k'), quotes);
+	});
 });
 
 describe('mock: delete takes the conditions of a release up to 0.4.0', () => {
