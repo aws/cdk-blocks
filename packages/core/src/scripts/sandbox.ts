@@ -1044,6 +1044,8 @@ export interface AssemblyStackNode extends AssemblyStack {
 	selector: string;
 	/** The account of the stack's environment; unset for an environment-agnostic stack. */
 	account?: string;
+	/** The file of its template, in the assembly directory. */
+	templateFile?: string;
 	/** The artifact ids of the top-level stacks this stack depends on. */
 	dependencies: string[];
 }
@@ -1068,6 +1070,7 @@ export function topLevelStackNodes(assemblyDir: string): AssemblyStackNode[] {
 			id,
 			selector: artifact.displayName ?? id,
 			account: account && account !== 'unknown-account' ? account : undefined,
+			templateFile: artifact.properties?.templateFile,
 			dependencies: (artifact.dependencies ?? []).filter((dependency) => stackIds.has(dependency)),
 		};
 	});

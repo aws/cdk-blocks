@@ -253,6 +253,17 @@ const manifest = {
     'demo-prod-CfMonitoring-0a1b2c3d': stack('us-east-1', ['demo-prod']),
   },
 };
+// DEPLOYED_ENDPOINT: the app has an S3 endpoint, and this is its logical id in the deployed stack.
+const endpointTemplate = (logicalId, constructId) =>
+  JSON.stringify({
+    Resources: {
+      [logicalId]: {
+        Type: 'AWS::EC2::VPCEndpoint',
+        Properties: { ServiceName: 'com.amazonaws.eu-west-1.s3', VpcId: 'vpc-1', RouteTableIds: ['rtb-1', 'rtb-2'] },
+        Metadata: { 'aws:cdk:path': 'demo-prod/' + constructId + '/Resource' },
+      },
+    },
+  });
 const events = [];
 // The cdk commands deploy() ran, the directories it synthesized into, and the Regions whose bootstrap version it read.
 const cdkSteps = [];
@@ -338,6 +349,7 @@ await replace(moduleUrl('deploy-stream'), {
       assemblies.push(assembly);
       if (process.env.FAIL === 'synth') throw new Error('synth failed');
       writeFileSync(join(assembly, 'manifest.json'), JSON.stringify({ ...manifest, synth: assemblies.length }));
+      if (process.env.DEPLOYED_ENDPOINT) writeFileSync(join(assembly, 'stack.template.json'), endpointTemplate('VpcGws34BFD4ACE', 'VpcGws3'));
       return;
     }
     // The deploy takes the very directory the synth wrote and the check read: the app is not
@@ -381,6 +393,9 @@ await replace(moduleUrl('failed-create'), {
         stackReads.push(command.constructor.name + ' ' + name + ' ' + region);
         // CDK deploys the monitoring stack after the app stack: the failed deploy never created it.
         if (name.includes('CfMonitoring')) throw new Error('Stack with id ' + name + ' does not exist');
+        if (command.constructor.name === 'GetTemplateCommand') {
+          return { TemplateBody: endpointTemplate(process.env.DEPLOYED_ENDPOINT, 'VpcGwcomamazonawsTokenAWSRegion13s3') };
+        }
         if (command.constructor.name === 'DescribeStacksCommand') {
           const StackStatus = process.env.ROLLED_BACK ? 'ROLLBACK_COMPLETE' : 'UPDATE_ROLLBACK_COMPLETE';
           return { Stacks: [{ StackId: 'stack-id-of-demo-prod', StackStatus }] };
@@ -538,6 +553,26 @@ assert.deepEqual(printed.filter((text) => text.includes('AWS denied')), process.
 
   it('stops before cdk deploy when a stack is in a Region where CDK is not bootstrapped', () => {
     run(bootstrap, { VERIFIED: '1', UNBOOTSTRAPPED: 'us-east-1' });
+  });
+
+  it('stops before cdk deploy when a deployed VPC endpoint of CDK Blocks would get another logical id', () => {
+    run(
+      `${prelude}
+await assert.rejects(deploy({ cdkAppPath: 'unused', projectRoot: process.cwd() }), (error) => {
+  assert.ok(error.message.includes("  'demo-prod': {\\n    VpcGws3: '" + process.env.DEPLOYED_ENDPOINT + "',\\n  },"), error.message);
+  return true;
+});
+assert.deepEqual(cdkSteps, ['synth']);
+assert.equal(stackClientsClosed, 1);
+assert.deepEqual(sharedOutputs(), theirs);
+assertTidy();
+`,
+      { VERIFIED: '1', DEPLOYED_ENDPOINT: 'VpcGwcomamazonawsTokenAWSRegion13s323FFB7BF' },
+    );
+  });
+
+  it('deploys when the deployed VPC endpoint has the synthesized logical id', () => {
+    run(bootstrap, { VERIFIED: '1', DEPLOYED_ENDPOINT: 'VpcGws34BFD4ACE' });
   });
 
   it('synthesizes each deploy into its own directory and deploys that directory, once every Region is bootstrapped', () => {

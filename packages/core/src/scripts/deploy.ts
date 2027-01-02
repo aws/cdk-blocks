@@ -18,6 +18,7 @@ import { join, relative, resolve, dirname } from 'node:path';
 import { loadProductionEnv } from './ensure-secrets.js';
 import { assertAwsCredentials } from './preflight-credentials.js';
 import { assemblyBootstrapFailure } from './preflight-bootstrap.js';
+import { endpointIdFailure } from './preflight-endpoint-ids.js';
 import { deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
 import { trackCommand } from '../telemetry/trackCommand.js';
 import { getCdkTelemetryEnv, getFrameworkSinkEnv } from './cdk-telemetry-env.js';
@@ -532,7 +533,7 @@ async function runDeploy(options: DeployOptions) {
     // The outputs document `cdk deploy` wrote for this deploy, read before its directory is removed.
     let runOutputs: string;
     // Which step failed: only a CDK step has retained output to print.
-    let phase: 'synth' | 'bootstrap' | 'deploy' = 'synth';
+    let phase: 'synth' | 'preflight' | 'deploy' = 'synth';
     try {
       // Synthesize once, then deploy that assembly, as the sandbox does: the
       // stacks and their Regions are known before anything deploys, and the
@@ -550,11 +551,19 @@ async function runDeploy(options: DeployOptions) {
       // one (Hosting's us-east-1 CloudFront monitoring stack), and CDK deploys it
       // after the app stack, so a missing bootstrap there would otherwise fail a
       // deploy that has already created the app.
-      phase = 'bootstrap';
+      phase = 'preflight';
       const unbootstrapped =
         verified?.bootstrapCheck &&
         (await assemblyBootstrapFailure(verified.bootstrapCheck, topLevelStackNodes(assemblyDir)));
       if (unbootstrapped) throw new Error(unbootstrapped);
+
+      const changedEndpointIds = await endpointIdFailure({
+        assemblyDir,
+        stacks: topLevelStackNodes(assemblyDir).filter((stack) => inVerifiedAccount(stack, verified?.account)),
+        clients: () => failedCreateClients(options.projectRoot),
+        invocation: options.invocation,
+      });
+      if (changedEndpointIds) throw new Error(changedEndpointIds);
 
       phase = 'deploy';
       await runStreaming(
@@ -585,7 +594,7 @@ async function runDeploy(options: DeployOptions) {
       // *reason* is still there. The CDK CLI keeps error-level output on stderr
       // even under `--ci`, and the entrypoint prints the error itself with
       // `console.error(error)`.
-      if (phase !== 'bootstrap') cdkOutput.printRetained();
+      if (phase !== 'preflight') cdkOutput.printRetained();
       if (denial) console.error(`\n${denial}`);
       console.log('\n❌ Deployment failed.');
       // A first deploy that failed and rolled back keeps the resources with a RETAIN removal

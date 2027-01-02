@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Annotations } from 'aws-cdk-lib';
+import { Annotations, Aspects, type CfnResource, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { type Construct, type IConstruct, Node } from 'constructs';
 import { getBlocksRoot } from './root-registry.js';
@@ -305,30 +305,48 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	// endpoints are free (route-table entries, no ENI), so this is unconditional.
 	gatewayEndpoints.push(ec2.GatewayVpcEndpointAwsService.S3);
 
-	// The dedup key and construct id of each endpoint. By default both come from
-	// `service.name`, exactly as they always have, so an existing stack keeps its
-	// logical ids. With `stableEndpointIds` the dedup key is the service name with
-	// its CDK tokens removed, and the construct id comes from the service short
-	// name, so neither carries token numbers (see endpointServiceKey). Two
-	// different services whose short names normalize to the same id then fail
-	// loudly with a duplicate construct id instead of one being skipped.
-	const stable = options.stableEndpointIds === true;
-	type EndpointService = ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService;
-	const endpointKey = (service: EndpointService): string => (stable ? withoutTokens(service.name) : service.name);
-	const endpointId = (prefix: string, service: EndpointService): string =>
-		stable ? `${prefix}${endpointServiceKey(service)}` : `${prefix}${service.name.replace(/[^a-zA-Z0-9]/g, '')}`;
+	// The dedup key is the service name with its CDK tokens removed, and the
+	// construct id comes from the service short name, so neither carries token
+	// numbers (see endpointServiceKey). Two different services whose short names
+	// normalize to the same id fail loudly with a duplicate construct id instead
+	// of one being skipped.
+
+	const endpoints: ec2.VpcEndpoint[] = [];
+
+	// In an aspect: `endpoints` is filled below, and the app overrides the logical ids after this function returns.
+	Aspects.of(scope).add({
+		visit(node) {
+			if (node !== scope) return;
+			const stack = Stack.of(scope);
+			const overridden = endpoints.some((endpoint) => {
+				const resource = endpoint.node.defaultChild as CfnResource;
+				return stack.resolve(resource.logicalId) !== stack.getLogicalId(resource);
+			});
+			if (overridden) return;
+			// An info: synth can't know whether the stack is deployed, and for a new stack nothing is wrong (D-033).
+			Annotations.of(scope).addInfoV2(
+				'blocks:vpc:endpoint-ids',
+				`The VPC endpoints of ${scope.node.path} have the logical ids of a new stack. If the stack was deployed ` +
+					'with an AWS CDK Blocks release that gave them other ids, keep those ids before you deploy, or ' +
+					'CloudFormation stops with "already has a route with destination-prefix-list-id" or "conflicting DNS ' +
+					'domain". `npm run deploy` compares the ids; `cdk deploy` does not. See ' +
+					'https://github.com/aws/cdk-blocks/blob/main/packages/blocks/VPC.md#keep-the-endpoint-ids-of-a-deployed-stack. ' +
+					"For a new stack, hide this with `Annotations.of(stack).acknowledgeInfo('blocks:vpc:endpoint-ids')`.",
+			);
+		},
+	});
 
 	// Provision gateway endpoints (deduplicated). Gateway endpoints attach to
 	// route tables, not ENIs, so they have no security-group layer.
 	const provisionedGateway = new Set<string>();
 
 	for (const service of gatewayEndpoints) {
-		const key = endpointKey(service);
+		const key = withoutTokens(service.name);
 		if (provisionedGateway.has(key)) continue;
 		provisionedGateway.add(key);
 
-		const constructId = endpointId('VpcGw', service);
-		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
+		const constructId = `VpcGw${endpointServiceKey(service)}`;
+		endpoints.push(new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service }));
 	}
 
 	// Always add CloudWatch Logs — every in-VPC Lambda needs it for log delivery,
@@ -388,11 +406,11 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	const provisionedInterface = new Set<string>();
 
 	for (const service of interfaceEndpoints) {
-		const key = endpointKey(service);
+		const key = withoutTokens(service.name);
 		if (provisionedInterface.has(key)) continue;
 		provisionedInterface.add(key);
 
-		const constructId = endpointId('VpcIf', service);
+		const constructId = `VpcIf${endpointServiceKey(service)}`;
 		const endpoint = new ec2.InterfaceVpcEndpoint(scope, constructId, {
 			vpc,
 			service,
@@ -405,6 +423,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 			// SG exists to prevent.
 			open: false,
 		});
+		endpoints.push(endpoint);
 		for (const dependent of endpointClientDependents) {
 			Node.of(dependent).addDependency(endpoint);
 		}
@@ -416,9 +435,11 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
  * (`s3`, `dynamodb`, `logs`, `secretsmanager`, ...) with non-alphanumerics
  * removed. It must not depend on the token text in `service.name`: that string
  * embeds CDK token sequence numbers (`com.amazonaws.${Token[AWS.Region.13]}.s3`),
- * which shift whenever code that loads or runs before the endpoint services are
- * created makes more or fewer tokens, and a shifted construct id changes the
- * logical id and makes CloudFormation replace the endpoint.
+ * which start at a random number in every process and also shift whenever code
+ * that loads or runs before the endpoint services are created makes more or
+ * fewer tokens. A shifted construct id changes the logical id and makes
+ * CloudFormation replace the endpoint. Apps pin deployed logical ids by these
+ * construct ids (VPC.md), so changing one breaks them.
  *
  * Interface services carry `shortName`. Gateway services don't, so the short
  * name is the last dot-separated segment of `name` once its tokens are removed
