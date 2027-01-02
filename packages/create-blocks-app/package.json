@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "ci-info": "^4.4.0",
-    "minimatch": "^11.0.27"
+    "minimatch": "^11.0.31"
   },
   "devDependencies": {
     "aws-cdk-blocks": "^1.0.1",
