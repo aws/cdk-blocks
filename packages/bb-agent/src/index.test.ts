@@ -1298,15 +1298,16 @@ describe("inferenceOnly sessionScope: 'user'", () => {
 			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
 			tools: (tool) => ({
 				// A handler that calls interrupt() itself can't be detected at construction (unlike
-				// needsApproval/interrupt, refused below), so resume() still has to refuse the turn.
+				// needsApproval/interrupt, refused below). Its interrupt() fails the turn instead of
+				// pausing it, and resume() still refuses any answer.
 				getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), handler: async ({ interrupt }) => { interrupt({ name: 'confirm-weather' }); handlerCalls++; return { temp: 22 }; } }),
 			}),
 		});
 		const conversationId = crypto.randomUUID();
 		const turn = await agent.stream('what is the weather?', { conversationId, userId: 'alice' });
 		const err = await turn.complete().then(() => undefined, (e: unknown) => e);
-		assert.ok(err instanceof InterruptError, 'sanity: the turn should pause for approval');
-		const responses = err.interrupts.map((i) => ({ interruptId: i.id, approved: true }));
+		assert.ok(isBlocksError(err, AgentErrors.StreamFailed) && /InvalidModelConfigException/.test(err.message), 'the turn fails instead of pausing');
+		const responses = [{ interruptId: 'hook:beforeToolCall:any', approved: true }];
 		for (const userId of ['alice', 'bob', undefined]) {
 			await assert.rejects(
 				() => agent.resume(turn.channelId, responses, { conversationId, userId }),
@@ -8739,5 +8740,56 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 		received[0].end('{}');
 		assert.ok((await turn).channelId);
 		assert.strictEqual(received.length, 1);
+	});
+});
+
+// ── interrupt() in a handler of a shared-session agent ───────────────────────
+
+describe("interrupt() in a tool handler on an inferenceOnly agent with sessionScope: 'shared'", () => {
+	const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+
+	test('fails the turn instead of pausing it for a resume() that is always refused', { timeout: 10_000 }, async () => {
+		let afterInterrupt = 0;
+		const agent = new Agent(new Scope('test-shared-handler-interrupt'), 'shi', {
+			systemPrompt: 'test',
+			model: canned,
+			inferenceOnly: true,
+			sessionScope: 'shared',
+			tools: (tool) => ({
+				getWeather: tool({
+					description: 'weather',
+					parameters: z.object({ city: z.string() }),
+					handler: async ({ interrupt }) => {
+						const answer = interrupt<string>({ name: 'confirm-city' });
+						afterInterrupt++;
+						return { temp: 22, answer };
+					},
+				}),
+			}),
+		});
+		const result = await agent.stream('what is the weather?', { conversationId: crypto.randomUUID() });
+		const err = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(!(err instanceof InterruptError), 'the turn did not pause');
+		assert.ok(isBlocksError(err, AgentErrors.StreamFailed), `expected StreamFailed, got ${String(err)}`);
+		assert.match(err.message, /InvalidModelConfigException: Tool 'getWeather' called interrupt\(\) \('confirm-city'\), but an inferenceOnly agent with sessionScope: 'shared' can't resume\(\)/);
+		assert.strictEqual(afterInterrupt, 0, 'the handler did not continue past interrupt()');
+	});
+
+	test("an interrupt() on a 'user'-scoped inferenceOnly agent still pauses the turn", { timeout: 10_000 }, async () => {
+		const agent = new Agent(new Scope('test-user-handler-interrupt'), 'uhi', {
+			systemPrompt: 'test',
+			model: canned,
+			inferenceOnly: true,
+			tools: (tool) => ({
+				getWeather: tool({
+					description: 'weather',
+					parameters: z.object({ city: z.string() }),
+					handler: async ({ interrupt }) => ({ temp: 22, answer: interrupt<string>({ name: 'confirm-city' }) }),
+				}),
+			}),
+		});
+		const result = await agent.stream('what is the weather?', { conversationId: crypto.randomUUID(), userId: 'u1' });
+		const err = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(err instanceof InterruptError, `expected an interrupt, got ${String(err)}`);
 	});
 });

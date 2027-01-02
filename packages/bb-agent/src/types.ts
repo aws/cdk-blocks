@@ -297,6 +297,8 @@ export interface ToolHandlerArgs<TInput = any, TContext = DefaultToolContext> {
 	/** Pause the agent and request user input. Returns the user's response when resumed.
 	 * @param params.name - Unique identifier for this interrupt (e.g., 'confirm-transfer'). Used to match responses on resume.
 	 * @param params.reason - JSON-serializable context sent to the client. Use this to provide display information (message, tool name, input values) for rendering the approval/question UI.
+	 * @throws InvalidModelConfig on an `inferenceOnly` agent with `sessionScope: 'shared'`, which can't
+	 *   `resume()` a paused turn. The turn fails instead of pausing.
 	 */
 	interrupt: <T = JSONValue>(params: { name: string; reason?: any }) => T;
 }

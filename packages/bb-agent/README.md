@@ -206,6 +206,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 - `stream()` doesn't need a `userId`, and `getChannel()` ignores it. Pass the session's `userId` to `getChannel()` anyway, not a placeholder.
 - A shared session can't resume a turn: it has no owner to authorize an approval. See [Errors](#errors) for the validation order.
 - For the same reason, the constructor throws `AgentErrors.InvalidModelConfig` when a tool sets `needsApproval` or `interrupt`. An agent with approval steps needs `'user'` or persistence.
+- A tool handler that calls its `interrupt()` argument can't be detected up front. On a shared session that call throws `AgentErrors.InvalidModelConfig` and fails the turn: the tool call ends with an error result, nothing runs after it, and `complete()` rejects with `AgentErrors.StreamFailed`, whose message names the tool. The turn doesn't pause, because no `resume()` could continue it.
 - Switching an existing agent between `'shared'` and `'user'` starts new sessions; sessions stored under the other key are not resumed.
 
 These checks are only as good as the `userId` you pass:
