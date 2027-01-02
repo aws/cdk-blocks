@@ -12,6 +12,7 @@ import {
   CacheHeaderBehavior,
   CachePolicy,
   CacheQueryStringBehavior,
+  CfnDistribution,
   Function as CloudFrontFunction,
   Distribution,
   type ErrorResponse,
@@ -327,6 +328,12 @@ export class CdnConstruct extends Construct {
    * (at HTTP 404) for missing paths. See {@link NOT_FOUND_PAGE_KEY}.
    */
   readonly defaultNotFoundPageHtml?: string;
+
+  /**
+   * The pages the distribution's error responses point at, as paths relative
+   * to `builds/<id>/` (`404.html`).
+   */
+  readonly errorPagePaths: readonly string[];
 
   /**
    * Physical id of the `/*` invalidation issued on a compute deploy, as a CDK
@@ -1121,12 +1128,13 @@ export class CdnConstruct extends Construct {
     // distribution would burn that scarce account-wide limit (and fails to
     // deploy once the account is at the cap). `CACHING_OPTIMIZED` honors the
     // origin `Cache-Control` (immutable assets cache up to 1y); its `minTtl: 1s`
-    // can briefly edge-cache the `max-age=0, must-revalidate` HTML, but that is SAFE across
+    // can briefly edge-cache `max-age=0, must-revalidate` HTML, and the HTML
+    // the hosting construct uploads with `s-maxage` stays for that time. Both are SAFE across
     // deploys: every static request — HTML included — is rewritten to
     // `/builds/<buildId>/...` BEFORE the cache lookup, so the cache key is
     // build-scoped and a redeploy (new buildId) yields a new key rather than
     // serving the old build's HTML. Hashed asset filenames are content-addressed
-    // on top. Within a build the HTML is identical, so the 1s window is benign.
+    // on top.
     const defaultCachePolicy =
       ssrCachePolicy ?? CachePolicy.CACHING_OPTIMIZED;
 
@@ -1578,7 +1586,9 @@ export class CdnConstruct extends Construct {
     // A server's 5xx is never cached: the error caching minimum TTL is 0 for
     // 500-504, keeping each response's page (see withServerErrorsNotCached).
     const distributionErrorResponses = hasCompute ? withServerErrorsNotCached(errorResponses) : errorResponses;
-
+    this.errorPagePaths = distributionErrorResponses.flatMap((r) =>
+      r.responsePagePath ? [r.responsePagePath.slice(`/builds/${buildId}/`.length)] : [],
+    );
 
     // ---- Distribution ----
     this.distribution = new Distribution(this, 'HostingDistribution', {
@@ -1786,8 +1796,7 @@ export class CdnConstruct extends Construct {
     // build's hashed assets → 403. This is not Next-specific — it also hits
     // Nuxt `routeRules` swr/isr and Astro SSR (see the field doc in
     // manifest/types.ts). Pure-static deploys (no compute) serve HTML from S3
-    // with `max-age=0, must-revalidate` under the build's own key, so they
-    // need no invalidation and get none.
+    // under the build's own key, so they need no invalidation and get none.
     //
     // Default: `['/*']` for any deploy with compute; nothing for pure-static.
     // `manifest.invalidationPaths` OVERRIDES the default — set explicit
@@ -1917,6 +1926,23 @@ export class CdnConstruct extends Construct {
         };
       },
     };
+  }
+
+  /**
+   * Whether the distribution checks views itself: a Lambda@Edge function or a
+   * trusted key group on any behavior. HTML then gets no `s-maxage`: a copy at
+   * the edge answers without an origin-request function, and a cache in front
+   * can share a page the others let through. The cache policy's minimum TTL
+   * still applies, so such a function is skipped for that long after a view.
+   *
+   * Reads the rendered resource, so it sees property overrides. Call it only
+   * while the template resolves: an app can add the check after construction.
+   */
+  checksViews(): boolean {
+    const cfn = this.distribution.node.defaultChild;
+    if (!(cfn instanceof CfnDistribution)) return true;
+    const rendered = JSON.stringify(Stack.of(this).resolve(cfn._toCloudFormation()));
+    return /"(LambdaFunctionAssociations|TrustedKeyGroups|TrustedSigners)":(?!\[\])/.test(rendered);
   }
 
   /**
