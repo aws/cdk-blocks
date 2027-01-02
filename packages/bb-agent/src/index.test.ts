@@ -3846,6 +3846,150 @@ function subscribeCapture() {
 }
 
 describe('useChat', () => {
+	test('replays chunks received while loading a conversation', async () => {
+		const { cap, subscribe } = subscribeCapture();
+		const seen: string[] = [];
+		let resolveHistory: ((value: { messages: Array<{ role: string; content: string }> }) => void) | undefined;
+		const history = new Promise<{ messages: Array<{ role: string; content: string }> }>((resolve) => { resolveHistory = resolve; });
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'conv-1' }),
+				getConversation: async () => history,
+			},
+			subscribe,
+			onChunk: (chunk) => seen.push(chunk.text ?? chunk.type),
+		});
+		const loading = chat.loadConversation('conv-1');
+		await flush();
+		assert.ok(cap.handler, 'subscription should be ready before loading history');
+		cap.handler({ type: 'text-delta', text: 'Live ' });
+		cap.handler({ type: 'text-delta', dispatchId: 'other-turn', text: 'Unrelated ' });
+		cap.handler({ type: 'text-delta', text: 'response' });
+		cap.handler({ type: 'done' });
+		const beforeHistory = [...seen];
+		assert.ok(resolveHistory, 'history request should be in flight');
+		resolveHistory({ messages: [{ role: 'user', content: 'Prompt' }] });
+		await loading;
+		assert.deepStrictEqual(beforeHistory, ['Live ', 'Unrelated ', 'response', 'done']);
+		assert.deepStrictEqual(seen, beforeHistory);
+		assert.deepStrictEqual(chat.getMessages().map(({ role, content }) => ({ role, content })), [
+			{ role: 'user', content: 'Prompt' },
+			{ role: 'assistant', content: 'Live response' },
+		]);
+		chat.destroy();
+	});
+
+	test('does not duplicate a completion already returned in conversation history', async () => {
+		const { cap, subscribe } = subscribeCapture();
+		let resolveHistory: ((value: { messages: Array<{ role: string; content: string }> }) => void) | undefined;
+		const history = new Promise<{ messages: Array<{ role: string; content: string }> }>((resolve) => { resolveHistory = resolve; });
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'conv-1' }),
+				getConversation: async () => history,
+			},
+			subscribe,
+		});
+		const loading = chat.loadConversation('conv-1');
+		await flush();
+		assert.ok(cap.handler);
+		cap.handler({ type: 'text-delta', text: 'Live ' });
+		cap.handler({ type: 'done', text: 'Live response' });
+		assert.ok(resolveHistory);
+		resolveHistory({ messages: [
+			{ role: 'user', content: 'Prompt' },
+			{ role: 'assistant', content: 'Live response' },
+		] });
+		await loading;
+		assert.deepStrictEqual(chat.getMessages().map(({ role, content }) => ({ role, content })), [
+			{ role: 'user', content: 'Prompt' },
+			{ role: 'assistant', content: 'Live response' },
+		]);
+		chat.destroy();
+	});
+
+	test('deduplicates a saved dispatch and continues a different one after history loads', async () => {
+		const { cap, subscribe } = subscribeCapture();
+		type History = Awaited<ReturnType<UseChatOptions['api']['getConversation']>>;
+		let resolveHistory!: (value: History) => void;
+		const history = new Promise<History>((resolve) => { resolveHistory = resolve; });
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'conv-1' }),
+				getConversation: async () => history,
+			},
+			subscribe,
+		});
+		const loading = chat.loadConversation('conv-1');
+		await flush();
+		assert.ok(cap.handler);
+		cap.handler({ dispatchId: 'saved', type: 'done', text: 'Same reply' });
+		cap.handler({ dispatchId: 'live', type: 'text-delta', text: 'Same ' });
+		resolveHistory({ messages: [
+			{ dispatchId: 'saved', role: 'user', content: 'First prompt' },
+			{ dispatchId: 'saved', role: 'assistant', content: 'Same reply' },
+			{ dispatchId: 'live', role: 'user', content: 'Second prompt' },
+			{ dispatchId: 'live', role: 'tool-call', content: '' },
+		] });
+		await loading;
+		assert.deepStrictEqual(chat.getMessages().map((message) => message.content), ['First prompt', 'Same reply', 'Second prompt', 'Same ']);
+		await chat.loadConversation('conv-1');
+		assert.deepStrictEqual(chat.getMessages().map((message) => message.content), ['First prompt', 'Same reply', 'Second prompt', 'Same ']);
+		assert.equal(chat.isLoading(), false);
+		assert.ok(cap.handler);
+		cap.handler({ dispatchId: 'saved', type: 'done', text: 'Late saved reply' });
+		cap.handler({ dispatchId: 'live', type: 'done', text: 'Same reply' });
+		assert.deepStrictEqual(chat.getMessages().map((message) => message.content), ['First prompt', 'Same reply', 'Second prompt', 'Same reply']);
+		chat.destroy();
+	});
+
+	test('processes new chunks after loading a conversation fails to subscribe', async () => {
+		const { cap, subscribe } = subscribeCapture();
+		let subscribeAttempts = 0;
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'conv-1' }),
+				getConversation: async () => ({ messages: [] }),
+			},
+			subscribe: async (channelId, options) => {
+				subscribeAttempts++;
+				const sub = await subscribe(channelId, options);
+				return { ...sub, established: subscribeAttempts < 3 ? Promise.reject(new Error('subscription failed')) : Promise.resolve() };
+			},
+		});
+		await assert.rejects(() => chat.loadConversation('conv-1'), /subscription failed/);
+		await chat.sendMessage('Prompt');
+		assert.ok(cap.handler);
+		cap.handler({ type: 'done', text: 'Live response' });
+		assert.deepStrictEqual(chat.getMessages().map(({ role, content }) => ({ role, content })), [
+			{ role: 'user', content: 'Prompt' },
+			{ role: 'assistant', content: 'Live response' },
+		]);
+		chat.destroy();
+	});
+
+	test('does not recreate an assistant bubble for late chunks after a rejected send', async () => {
+		const { cap, subscribe } = subscribeCapture();
+		const chat = useChat({
+			api: {
+				sendMessage: async () => { throw new Error('send rejected'); },
+				createConversation: async () => ({ conversationId: 'conv-1' }),
+				getConversation: async () => ({ messages: [] }),
+			},
+			subscribe,
+		});
+		await chat.sendMessage('Prompt');
+		assert.ok(cap.handler);
+		cap.handler({ type: 'text-delta', text: 'Late ' });
+		cap.handler({ type: 'done', text: 'Late response' });
+		assert.deepStrictEqual(chat.getMessages().map(({ role, content }) => ({ role, content })), [{ role: 'user', content: 'Prompt' }]);
+		chat.destroy();
+	});
+
 	// Type-only regression guard for the api return-type contract (PR that widened
 	// sendMessage/resume from Promise<void> to Promise<unknown>). This is compiled by
 	// `tsc --build` before the runtime tests execute, so narrowing either member back

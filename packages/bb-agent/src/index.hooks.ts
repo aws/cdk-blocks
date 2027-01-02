@@ -388,7 +388,6 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		isLoading: () => open.current.loading,
 		getConversationId: () => open.current.conversationId,
 		// Subscribe FIRST, to catch the chunks of a turn in flight, THEN load the history.
-		// TODO: buffer chunks received between subscribe and history load, then deduplicate/merge
 		loadConversation: (id: string) => open.load(id, (session) => subscribe(session, id)),
 		destroy: () => open.destroy(),
 	};

@@ -185,7 +185,7 @@ export class Turn extends Lifetime {
 	#onSilence: (() => void) | undefined;
 	#armedUntilIdentified = false;
 
-	constructor(session: Lifetime, sent: SentTurn) {
+	constructor(session: Lifetime, sent: SentTurn, readonly observed = false) {
 		super();
 		this.sent = sent;
 		this.endWith(session);
@@ -241,7 +241,7 @@ export class Turn extends Lifetime {
 
 	/** Whether the turn is running and nothing has decided its outcome. */
 	get inFlight(): boolean {
-		return this.bubble !== null && this.loading;
+		return this.bubble !== null && (this.loading || this.observed);
 	}
 
 	/** The turn has its outcome. */
@@ -294,6 +294,8 @@ export class ChatSession extends Lifetime {
 	/** The turn that paused on an interrupt, by the interrupt's id. */
 	readonly #pausedTurns = new Map<string, string>();
 	#load: Lifetime | null = null;
+	/** While useChat loads history, keep only what may be needed to display an unowned reply. */
+	#loadingChunks?: { turn: Turn; chunks: AgentStreamChunk[] };
 	/** The last value the app was told, by this session or the one it replaced. */
 	#announcedLoading: boolean;
 	/**
@@ -447,6 +449,7 @@ export class ChatSession extends Lifetime {
 				attribute({ others: this.#endedTurns }, chunk) !== 'foreign'
 			);
 		}
+		if (turn.observed && chunk.dispatchId !== turn.sent.dispatchId) return false;
 		if (chunk.dispatchId) this.#seenTurns.add(chunk.dispatchId);
 		const owner = attribute(turn.sent, chunk);
 		if (owner === 'own' && !turn.sent.dispatchId) {
@@ -473,7 +476,10 @@ export class ChatSession extends Lifetime {
 		}
 		// Before anything else: a chunk of another turn proves nothing about this one.
 		if (!this.accepts(turn, chunk)) return;
-		this.recordTurn(chunk, chunk.type === 'interrupt' ? chunk.interrupts : undefined, isTerminal(chunk));
+		const terminal = isTerminal(chunk);
+		this.recordTurn(chunk, chunk.type === 'interrupt' ? chunk.interrupts : undefined, terminal);
+		const pending = this.#loadingChunks;
+		if (pending?.turn === turn && (chunk.type === 'text-delta' || terminal)) pending.chunks.push(chunk);
 		turn.heard();
 		this.emit((events) => events.onChunk?.(chunk));
 
@@ -597,10 +603,15 @@ export class ChatSession extends Lifetime {
 		this.#load?.close();
 		const load = this.child();
 		this.#load = load;
-		await load.run(() => this.loadSteps(prepare));
+		this.#loadingChunks = prepare && this.#turn.messageIds.size === 0 ? { turn: this.#turn, chunks: [] } : undefined;
+		try {
+			await load.run(() => this.loadSteps(load, prepare));
+		} finally {
+			if (this.#load === load) this.#loadingChunks = undefined;
+		}
 	}
 
-	private *loadSteps(prepare?: () => PromiseLike<unknown>): Operation<void> {
+	private *loadSteps(load: Lifetime, prepare?: () => PromiseLike<unknown>): Operation<void> {
 		const { conversationId } = this;
 		if (!conversationId) return;
 		if (prepare) {
@@ -615,12 +626,55 @@ export class ChatSession extends Lifetime {
 		this.recordHistory(history);
 		const isNewer = this.#turn !== turnBefore || (wasInFlight && !turnBefore.inFlight);
 		this.showHistory(history, isNewer);
+		if (load.closed) return;
+		const pending = this.#loadingChunks;
+		this.#loadingChunks = undefined;
+		if (pending?.turn === this.#turn && pending.chunks.length) {
+			this.showLoadingReply(pending.chunks, history);
+		}
 		const interrupts = yield* this.pendingInterrupts(conversationId);
 		if (!interrupts.length) return;
 		const turn = this.#turn;
 		const isPaused = interrupts.some(({ id }) => interruptOwner(turn.sent, history, id) === 'own');
 		if (turn.inFlight && isPaused) this.pauseTurn(turn, interrupts, true);
 		else this.notifyInterrupts(interrupts);
+	}
+
+	private showLoadingReply(chunks: readonly AgentStreamChunk[], history: readonly HistoryRow[]): void {
+		let index = history.length - 1;
+		while (index >= 0 && (history[index].role === 'tool-call' || history[index].role === 'tool-result')) index--;
+		const latest = history[index];
+		// Only extend the unfinished turn at the end of this history. Without an ID on either
+		// side, the unfinished legacy row is the only evidence that a reply belongs here.
+		if (latest?.role !== 'user' && latest?.role !== 'approval') return;
+		const dispatchId = latest.dispatchId ?? history.at(-1)?.dispatchId;
+		if (dispatchId && history.some((row) => row.dispatchId === dispatchId && (row.role === 'assistant' || row.role === 'interrupt'))) return;
+
+		// The live path already notified the app and recorded each chunk. Rebuild only the reply.
+		let text = '';
+		let finished = false;
+		for (const chunk of chunks) {
+			if (chunk.dispatchId !== dispatchId) continue;
+			if (chunk.type === 'text-delta') text += chunk.text ?? '';
+			if (chunk.type === 'done' && chunk.text) text = chunk.text;
+			if (isTerminal(chunk)) {
+				finished = true;
+				break;
+			}
+		}
+		if (!text || (!finished && dispatchId && this.#endedTurns.has(dispatchId))) return;
+
+		const assistant: ChatMessage = { id: nextId(), role: 'assistant', content: text };
+		if (!finished) {
+			this.#turn.close();
+			const turn = new Turn(this, { dispatchId, others: new Set(this.#seenTurns) }, true);
+			turn.bubble = assistant.id;
+			turn.text = text;
+			turn.messageIds.add(assistant.id);
+			this.#turn = turn;
+		}
+		this.#messages = [...this.#messages, assistant];
+		this.notifyMessages();
 	}
 
 	private *pendingInterrupts(conversationId: string): Operation<PendingInterrupt[]> {
@@ -649,8 +703,11 @@ export class ChatSession extends Lifetime {
 			// still on their way then have nothing to add to them.
 			if (outcome.state === 'running') {
 				const { dispatchId } = turn.sent;
-				const others = history.filter((row) => !dispatchId || row.dispatchId !== dispatchId);
-				if (others.length < history.length) rendered = renderHistory(others);
+				// An observed turn owns just its reply, not the user row already in history.
+				if (!turn.observed && dispatchId) {
+					const others = history.filter((row) => row.dispatchId !== dispatchId);
+					if (others.length < history.length) rendered = renderHistory(others);
+				}
 				rendered.length -= this.persistedCount(own, rendered);
 				rendered.push(...own);
 			}
