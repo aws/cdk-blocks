@@ -294,6 +294,7 @@ export class ChatSession extends Lifetime {
 	/** The turn that paused on an interrupt, by the interrupt's id. */
 	readonly #pausedTurns = new Map<string, string>();
 	#load: Lifetime | null = null;
+	/** While useChat loads history, keep only what may be needed to display an unowned reply. */
 	#loadingChunks?: { turn: Turn; chunks: AgentStreamChunk[] };
 	/** The last value the app was told, by this session or the one it replaced. */
 	#announcedLoading: boolean;
@@ -463,13 +464,6 @@ export class ChatSession extends Lifetime {
 		return owner !== 'foreign';
 	}
 
-	/** useChat subscribes before it reads history, so an unowned reply can arrive first. */
-	receiveFromSubscription(chunk: AgentStreamChunk): void {
-		const pending = this.#loadingChunks;
-		if (pending?.turn === this.#turn) pending.chunks.push(chunk);
-		else this.receive(this.#turn, chunk);
-	}
-
 	/** Drive the state from one chunk that arrived for `turn`. */
 	receive(turn: Turn, chunk: AgentStreamChunk): void {
 		// While the send is pending, the turn's id may be about to be known. A chunk that it will decide
@@ -482,7 +476,10 @@ export class ChatSession extends Lifetime {
 		}
 		// Before anything else: a chunk of another turn proves nothing about this one.
 		if (!this.accepts(turn, chunk)) return;
-		this.recordTurn(chunk, chunk.type === 'interrupt' ? chunk.interrupts : undefined, isTerminal(chunk));
+		const terminal = isTerminal(chunk);
+		this.recordTurn(chunk, chunk.type === 'interrupt' ? chunk.interrupts : undefined, terminal);
+		const pending = this.#loadingChunks;
+		if (pending?.turn === turn && (chunk.type === 'text-delta' || terminal)) pending.chunks.push(chunk);
 		turn.heard();
 		this.emit((events) => events.onChunk?.(chunk));
 
@@ -633,7 +630,7 @@ export class ChatSession extends Lifetime {
 		const pending = this.#loadingChunks;
 		this.#loadingChunks = undefined;
 		if (pending?.turn === this.#turn && pending.chunks.length) {
-			this.replayLoadingChunks(load, pending.turn, pending.chunks, history);
+			this.showLoadingReply(pending.chunks, history);
 		}
 		const interrupts = yield* this.pendingInterrupts(conversationId);
 		if (!interrupts.length) return;
@@ -643,29 +640,41 @@ export class ChatSession extends Lifetime {
 		else this.notifyInterrupts(interrupts);
 	}
 
-	private replayLoadingChunks(load: Lifetime, turn: Turn, chunks: readonly AgentStreamChunk[], history: readonly HistoryRow[]): void {
+	private showLoadingReply(chunks: readonly AgentStreamChunk[], history: readonly HistoryRow[]): void {
 		let index = history.length - 1;
 		while (index >= 0 && (history[index].role === 'tool-call' || history[index].role === 'tool-result')) index--;
 		const latest = history[index];
-		const dispatchId = latest?.dispatchId ?? history.at(-1)?.dispatchId;
 		// Only extend the unfinished turn at the end of this history. Without an ID on either
 		// side, the unfinished legacy row is the only evidence that a reply belongs here.
-		const awaitingReply = latest?.role === 'user' || latest?.role === 'approval';
+		if (latest?.role !== 'user' && latest?.role !== 'approval') return;
+		const dispatchId = latest.dispatchId ?? history.at(-1)?.dispatchId;
+		if (dispatchId && history.some((row) => row.dispatchId === dispatchId && (row.role === 'assistant' || row.role === 'interrupt'))) return;
+
+		// The live path already notified the app and recorded each chunk. Rebuild only the reply.
+		let text = '';
+		let finished = false;
 		for (const chunk of chunks) {
-			if (load.closed || turn !== this.#turn) return;
-			if (chunk.dispatchId && this.#endedTurns.has(chunk.dispatchId)) continue;
-			if (awaitingReply && dispatchId === chunk.dispatchId && turn.messageIds.size === 0
-				&& (chunk.type === 'text-delta' || chunk.type === 'done') && chunk.text) {
-				turn.close();
-				turn = new Turn(this, { dispatchId: chunk.dispatchId, others: new Set(this.#seenTurns) }, true);
-				this.#turn = turn;
-				const assistant: ChatMessage = { id: nextId(), role: 'assistant', content: '' };
-				turn.bubble = assistant.id;
-				turn.messageIds.add(assistant.id);
-				this.#messages = [...this.#messages, assistant];
+			if (chunk.dispatchId !== dispatchId) continue;
+			if (chunk.type === 'text-delta') text += chunk.text ?? '';
+			if (chunk.type === 'done' && chunk.text) text = chunk.text;
+			if (isTerminal(chunk)) {
+				finished = true;
+				break;
 			}
-			this.receive(turn, chunk);
 		}
+		if (!text || (!finished && dispatchId && this.#endedTurns.has(dispatchId))) return;
+
+		const assistant: ChatMessage = { id: nextId(), role: 'assistant', content: text };
+		if (!finished) {
+			this.#turn.close();
+			const turn = new Turn(this, { dispatchId, others: new Set(this.#seenTurns) }, true);
+			turn.bubble = assistant.id;
+			turn.text = text;
+			turn.messageIds.add(assistant.id);
+			this.#turn = turn;
+		}
+		this.#messages = [...this.#messages, assistant];
+		this.notifyMessages();
 	}
 
 	private *pendingInterrupts(conversationId: string): Operation<PendingInterrupt[]> {

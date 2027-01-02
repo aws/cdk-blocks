@@ -1042,6 +1042,73 @@ for (const surface of surfaces) {
 	});
 }
 
+describe('useChat: subscription events during history load', () => {
+	async function startHistoryLoad(h: ReturnType<typeof harness>) {
+		const loading = h.chat.loadConversation('A');
+		await h.resolve('subscribe');
+		await h.resolve('established');
+		return { loading };
+	}
+
+	test('notifies the app of a model error before a failed history read', async (t) => {
+		const events: string[] = [];
+		const h = harness('useChat', {
+			onChunk: (chunk) => events.push(`chunk:${chunk.type}`),
+			onError: (message) => events.push(`error:${message}`),
+		});
+		t.after(() => h.chat.destroy());
+		const { loading } = await startHistoryLoad(h);
+		const failed = assert.rejects(loading, /history unavailable/);
+		h.live().push({ type: 'error', dispatchId: 'remote', error: 'model unavailable' });
+		const beforeFailure = [...events];
+		const read = h.calls.find((call) => call.name === 'getConversation' && !call.settled);
+		assert.ok(read);
+		read.reject(new Error('history unavailable'));
+		await failed;
+		assert.deepEqual(beforeFailure, ['chunk:error', 'error:model unavailable']);
+		assert.deepEqual(events, beforeFailure);
+	});
+
+	test('notifies each chunk once when another load of the same conversation replaces the first', async (t) => {
+		const chunks: string[] = [];
+		const h = harness('useChat', { onChunk: (chunk) => chunks.push(chunk.type) });
+		t.after(() => h.chat.destroy());
+		const { loading } = await startHistoryLoad(h);
+		h.live().push({ type: 'text-delta', dispatchId: 'remote', text: 'old reply' });
+		h.live().push({ type: 'done', dispatchId: 'remote' });
+		const beforeReload = [...chunks];
+		const { loading: reloading } = await startHistoryLoad(h);
+		await loading;
+		await h.resolve('getConversation', [user('stale prompt')]);
+		await h.resolve('getConversation', [user('prompt'), assistant('saved reply')]);
+		await h.resolve('getPendingInterrupts');
+		await reloading;
+		assert.deepEqual(beforeReload, ['text-delta', 'done']);
+		assert.deepEqual(chunks, beforeReload);
+		assert.deepEqual(shown(h.chat), ['user: prompt', 'assistant: saved reply']);
+	});
+
+	test('keeps the previous dispatch out of a new send without a dispatch ID while history loads', async (t) => {
+		const chunks: (string | undefined)[] = [];
+		const h = harness('useChat', { onChunk: (chunk) => chunks.push(chunk.dispatchId) });
+		t.after(() => h.chat.destroy());
+		const { loading } = await startHistoryLoad(h);
+		h.live().push({ type: 'text-delta', dispatchId: 'previous', text: 'old ' });
+		const sent = h.chat.sendMessage('new prompt');
+		await h.accept();
+		await sent;
+		h.live().push({ type: 'done', dispatchId: 'previous', text: 'old answer' });
+		h.live().push({ type: 'done', dispatchId: 'next', text: 'new answer' });
+		const beforeHistory = shown(h.chat);
+		await h.resolve('getConversation', [{ ...user('old prompt'), dispatchId: 'previous' }]);
+		await h.resolve('getPendingInterrupts');
+		await loading;
+		assert.deepEqual(beforeHistory, ['user: new prompt', 'assistant: new answer']);
+		assert.deepEqual(shown(h.chat), ['user: old prompt', ...beforeHistory]);
+		assert.deepEqual(chunks, ['previous', 'next']);
+	});
+});
+
 describe('useChat: what the shared subscription delivers besides the turn', () => {
 	test('chunks without an id are shown while the send is pending', async () => {
 		const h = harness('useChat');

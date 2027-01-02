@@ -3848,6 +3848,7 @@ function subscribeCapture() {
 describe('useChat', () => {
 	test('replays chunks received while loading a conversation', async () => {
 		const { cap, subscribe } = subscribeCapture();
+		const seen: string[] = [];
 		let resolveHistory: ((value: { messages: Array<{ role: string; content: string }> }) => void) | undefined;
 		const history = new Promise<{ messages: Array<{ role: string; content: string }> }>((resolve) => { resolveHistory = resolve; });
 		const chat = useChat({
@@ -3857,6 +3858,7 @@ describe('useChat', () => {
 				getConversation: async () => history,
 			},
 			subscribe,
+			onChunk: (chunk) => seen.push(chunk.text ?? chunk.type),
 		});
 		const loading = chat.loadConversation('conv-1');
 		await flush();
@@ -3865,9 +3867,12 @@ describe('useChat', () => {
 		cap.handler({ type: 'text-delta', dispatchId: 'other-turn', text: 'Unrelated ' });
 		cap.handler({ type: 'text-delta', text: 'response' });
 		cap.handler({ type: 'done' });
+		const beforeHistory = [...seen];
 		assert.ok(resolveHistory, 'history request should be in flight');
 		resolveHistory({ messages: [{ role: 'user', content: 'Prompt' }] });
 		await loading;
+		assert.deepStrictEqual(beforeHistory, ['Live ', 'Unrelated ', 'response', 'done']);
+		assert.deepStrictEqual(seen, beforeHistory);
 		assert.deepStrictEqual(chat.getMessages().map(({ role, content }) => ({ role, content })), [
 			{ role: 'user', content: 'Prompt' },
 			{ role: 'assistant', content: 'Live response' },

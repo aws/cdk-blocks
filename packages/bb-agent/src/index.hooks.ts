@@ -314,7 +314,7 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		// silently drop them, making the reconnect re-sync + failsafe + token refresh dead
 		// on the real transport. The options object hits the transport's object branch.
 		const subscribeArg: ChatSubscribeOptions = {
-			onMessage: owner.whileOpen((chunk) => session.receiveFromSubscription(chunk)),
+			onMessage: owner.whileOpen((chunk) => session.receive(session.turn, chunk)),
 			onReconnect: owner.whileOpen(() => session.resync(session.turn)),
 			onDisconnect: owner.whileOpen((reason) => session.connectionLost(session.turn, reason)),
 			// Bind the consumer-supplied re-mint callback to THIS channelId (where the channel
