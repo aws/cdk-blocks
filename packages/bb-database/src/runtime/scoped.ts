@@ -9,6 +9,7 @@ import {
 	CountedEngine,
 	type CountedRows,
 	firstStatement,
+	type MappedStatement,
 	type RowCountingEngine,
 	type TransactionModes,
 	withTransaction,
@@ -29,14 +30,6 @@ const SET_CLAIMS = `SELECT set_config('${CLAIMS_SETTING}', $1, true)`;
 // One statement and two bound parameters: `set_config('role', …, true)` is `SET LOCAL ROLE` with a value that
 // can be a parameter, so the role name is never part of the SQL text.
 const SET_ROLE_AND_CLAIMS = `SELECT set_config('role', $1, true), set_config('${CLAIMS_SETTING}', $2, true)`;
-
-/** The statement that opens every transaction of a scoped database. */
-interface Identity {
-	sql: string;
-	params: unknown[];
-	/** Turns a failure of that statement into the error the caller sees. */
-	refused?: (e: unknown) => unknown;
-}
 
 // PostgreSQL refuses the switch when the connection role is not a member of the role (42501) or the role
 // does not exist (22023). Both are setup mistakes, the same on every call, so they are not the caller's 403.
@@ -64,11 +57,11 @@ function roleRefused(fullId: string, role: string): (e: unknown) => unknown {
 }
 
 // SQLSTATE 42501 from the user's statement: a policy's WITH CHECK refused the row, or the role has no grant.
-function refused(e: unknown): never {
+function refused(e: unknown): unknown {
 	if (e instanceof Error && e.name === DatabaseErrors.QueryFailed && sqlStateOf(e) === PG_INSUFFICIENT_PRIVILEGE) {
-		throw permissionDenied(asError(e.cause));
+		return permissionDenied(asError(e.cause));
 	}
-	throw e;
+	return e;
 }
 
 /**
@@ -79,7 +72,8 @@ function refused(e: unknown): never {
 class ScopedEngine extends CountedEngine implements RowCountingEngine {
 	constructor(
 		private readonly inner: () => Promise<RowCountingEngine>,
-		private readonly identity: Identity,
+		/** The statement that opens every transaction. */
+		private readonly identity: MappedStatement,
 	) {
 		super();
 	}
@@ -109,11 +103,15 @@ class ScopedEngine extends CountedEngine implements RowCountingEngine {
 		params?: unknown[],
 	): Promise<CountedRows<T>> {
 		const engine = await this.inner();
-		return engine.queryCountedInTransaction<T>(handle, sql, params).catch(refused);
+		return engine.queryCountedInTransaction<T>(handle, sql, params).catch((e) => {
+			throw refused(e);
+		});
 	}
 
-	queryCounted<T>(sql: string, params?: unknown[]): Promise<CountedRows<T>> {
-		return withTransaction(this, (handle) => this.queryCountedInTransaction<T>(handle, sql, params));
+	async queryCounted<T>(sql: string, params: unknown[] = []): Promise<CountedRows<T>> {
+		const engine = await this.inner();
+		const answer = engine.queryInOneFlight?.<T>(this.identity, { sql, params, refused });
+		return answer ?? withTransaction(this, (handle) => this.queryCountedInTransaction<T>(handle, sql, params));
 	}
 
 	// The block owns the engine.
@@ -131,7 +129,7 @@ class UserDatabase implements ScopedDatabase {
 	readonly schemaName: string;
 	private readonly core: DatabaseCore;
 
-	constructor(parent: ScopedParent, identity: Identity, caller: string) {
+	constructor(parent: ScopedParent, identity: MappedStatement, caller: string) {
 		this.cluster = parent.cluster;
 		this.schemaName = parent.schemaName;
 		const access = internalAccess(parent, caller);

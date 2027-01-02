@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { DsqlSigner } from '@aws-sdk/dsql-signer';
 import { Signer as RdsSigner } from '@aws-sdk/rds-signer';
 import pg from 'pg';
@@ -26,16 +28,19 @@ import {
 } from '../errors.js';
 import type { ConnectionFields } from '../external/connection.js';
 import type { ClusterType } from '../types.js';
+import { connectionWatch } from './connection-watch.js';
 import {
 	type CountedRows,
 	EngineTransaction,
 	firstStatement,
 	isSettled,
+	type MappedStatement,
 	openTransaction,
 	type RowCountingEngine,
 	setTransactionStatement,
 	type TransactionModes,
 } from './handle.js';
+import { canFly, OneFlight, Step } from './one-flight.js';
 
 /** How a connection identifies itself: the cluster, the database role, and whether it is the cluster admin. */
 export interface IamAuthOptions {
@@ -120,6 +125,8 @@ interface Queryable {
 
 /** @internal The part of `pg.PoolClient` the engine uses. */
 export interface PgPoolClient extends Queryable {
+	/** The driver's connection; its stream is replaced when TLS starts. */
+	readonly connection?: { readonly stream: Duplex };
 	release(err?: Error): void;
 	on?(event: 'error', listener: (e: Error) => void): unknown;
 	removeListener?(event: 'error', listener: (e: Error) => void): unknown;
@@ -129,6 +136,8 @@ export interface PgPoolClient extends Queryable {
 export interface PgPool extends Queryable {
 	connect(): Promise<PgPoolClient>;
 	end(): Promise<void>;
+	on?(event: 'connect' | 'acquire', listener: (client: PgPoolClient) => void): unknown;
+	on?(event: 'release', listener: (e: Error, client: PgPoolClient) => void): unknown;
 }
 
 // How long a pooled connection may sit idle. A warm Lambda invocation is usually more than pg-pool's 10 s default
@@ -137,9 +146,18 @@ export interface PgPool extends Queryable {
 // let go seconds after its last statement; the next invocation pays the reconnect, the idle cluster pays nothing.
 const IDLE_TIMEOUT_MS: Record<ClusterType, number> = { dsql: 5 * 60 * 1000, aurora: 10 * 1000 };
 
+// The server may have closed a connection while the function was frozen, which shows only when the next message is
+// lost. After a pause longer than this, a connection gets a BEGIN of its own first: that one can be sent again.
+const TRUSTED_IDLE_MS = 5 * 1000;
+
 // Under the Lambda handler's deadline (~28 s): a paused Aurora cluster resumes in about 18 s; past this the statement
 // fails as ConnectionFailed (retriable) instead of running after the caller has already been answered.
 const CONNECT_TIMEOUT_MS = 25 * 1000;
+
+// Finds a server that is gone after it acknowledged a statement, and a dead connection that sits idle: Node probes
+// every second after the delay and closes the connection after ten probes with no answer. `ConnectionWatch` covers
+// the time when something sent is not acknowledged.
+const KEEP_ALIVE = { keepAlive: true, keepAliveInitialDelayMillis: 5 * 1000 };
 
 // An idle pooled client's error is re-emitted on the pool; unhandled, it would end the process.
 function watched(pool: pg.Pool): pg.Pool {
@@ -164,6 +182,7 @@ export function externalPoolConfig(config: ExternalPgEngineConfig): pg.PoolConfi
 		max: config.poolSize ?? DEFAULT_POOL_SIZE,
 		idleTimeoutMillis: EXTERNAL_IDLE_TIMEOUT_MS,
 		connectionTimeoutMillis: EXTERNAL_CONNECT_TIMEOUT_MS,
+		...KEEP_ALIVE,
 		types: pgTypeParsers,
 		// A session setting: it holds on a direct connection and on a session pooler. A transaction pooler
 		// does not keep it (README, "Existing database"), which is why `public` needs none.
@@ -198,6 +217,7 @@ function createPool(config: PgEngineConfig): PgPool {
 			connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 			// DSQL ends a connection after 60 minutes, so the pool retires it first; harmless on Aurora.
 			maxLifetimeSeconds: 3300,
+			...KEEP_ALIVE,
 			password: config.getAuthToken,
 			types: pgTypeParsers,
 			// pg-pool awaits the hook: a SET that fails fails that connect, and the statement waiting on it reports it.
@@ -214,21 +234,30 @@ const translate = translated(ENGINE);
 const isServerError = (e: unknown): boolean => e instanceof pg.DatabaseError;
 
 // While a client is checked out, pg-pool no longer listens for its errors. A connection that the server or a
-// pooler ends between two statements of a transaction then emits `error` on the client, and Node ends the process
-// for an `error` event nobody handles. This listener holds for the life of the transaction; the next statement on
-// the client fails and is reported as a lost connection.
+// pooler ends then emits `error` on the client, and Node ends the process for an `error` event nobody handles.
+// The statement in flight, or the next one, fails and is reported as a lost connection.
 const onClientError = (e: Error): void =>
-	console.warn(`[${ENGINE}] connection closed inside a transaction`, { code: pgErrorCode(e), message: e.message });
+	console.warn(`[${ENGINE}] connection closed while in use`, { code: pgErrorCode(e), message: e.message });
+
+// Holds one listener however often it is called: a pool may announce a checkout, or not, or announce no release.
+function watchClient(client: PgPoolClient): void {
+	client.removeListener?.('error', onClientError);
+	client.on?.('error', onClientError);
+}
 
 // Settling the handle returns the client to the pool exactly once.
 class PgTransaction extends EngineTransaction {
+	/** The server has answered the BEGIN. */
+	begun = false;
+
 	constructor(readonly client: PgPoolClient) {
 		super();
-		client.on?.('error', onClientError);
+		watchClient(client);
 	}
 
 	/** Returns the client to the pool; with `err` the pool discards it. */
 	release(err?: Error): void {
+		// Before the release, in which the pool can hand the client to the next caller.
 		this.client.removeListener?.('error', onClientError);
 		this.client.release(err);
 	}
@@ -256,6 +285,19 @@ const pooledStatement = (pool: Queryable, sql: string, params?: unknown[]): Prom
 // pg's `rowCount` is the rows changed for these commands and the rows returned for a query.
 const CHANGES_ROWS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
 
+// The statements that can be sent behind their BEGIN. That takes the extended protocol, where some texts fail or
+// answer in another way than in the simple protocol, which pg uses for a text without parameters: several statements
+// in one text, a `$1` with no value, COPY. Those run step by step.
+const PLAIN_STATEMENT = /^\s*(?:select|insert|update|delete|merge|with|values|table)\b/i;
+const NEEDS_SIMPLE_PROTOCOL = /;\s*\S|\$\d/;
+const fitsOneFlight = ({ sql, params }: MappedStatement): boolean =>
+	PLAIN_STATEMENT.test(sql) && (params.length > 0 || !NEEDS_SIMPLE_PROTOCOL.test(sql));
+
+// The statements whose COMMIT goes with them. Any other can return rows, and a type parser that the application gave to
+// pg can throw on one: that must roll back what the statement wrote, which a SELECT can do through a function. Its
+// COMMIT waits until the rows are parsed. The word is searched in the raw text; one in a string costs a round trip.
+const RETURNS_NO_ROWS = /^\s*(?:insert|update|delete|merge)\b(?!.*returning)/is;
+
 const counted = <T>(result: pg.QueryResult): CountedRows<T> => ({
 	rows: result.rows,
 	rowCount: CHANGES_ROWS.has(result.command) ? (result.rowCount ?? 0) : 0,
@@ -263,9 +305,26 @@ const counted = <T>(result: pg.QueryResult): CountedRows<T> => ({
 
 export class PgEngine implements RowCountingEngine {
 	private readonly pool: PgPool;
+	// When each connection was opened or last came back to the pool. Wall-clock time: a monotonic clock may stand still
+	// while the function is frozen.
+	private readonly lastUsed = new WeakMap<PgPoolClient, number>();
 
 	constructor(config: PgEngineConfig) {
 		this.pool = config.pool ?? createPool(config);
+		// On the pool's events, not once connect() has resolved: the pool stops listening before that, and an error
+		// in between would find no listener.
+		this.pool.on?.('acquire', (client) => {
+			watchClient(client);
+			const socket = client.connection?.stream;
+			if (socket instanceof Socket) connectionWatch.add(socket);
+		});
+		this.pool.on?.('connect', (client) => this.lastUsed.set(client, Date.now()));
+		this.pool.on?.('release', (_e, client) => {
+			client.removeListener?.('error', onClientError);
+			const socket = client.connection?.stream;
+			if (socket instanceof Socket) connectionWatch.remove(socket);
+			this.lastUsed.set(client, Date.now());
+		});
 	}
 
 	async query<T>(sql: string, params?: unknown[]): Promise<T[]> {
@@ -281,22 +340,25 @@ export class PgEngine implements RowCountingEngine {
 	}
 
 	// A BEGIN on a connection the server closed while it sat idle is tried once more, on a fresh connection,
-	// as an auto-commit statement is: nothing has run yet.
-	private async begin(retry = true): Promise<PgPoolClient> {
-		const client = await this.pool.connect();
+	// as an auto-commit statement is: nothing has run yet. A connection for which `needed` is false comes back
+	// with no BEGIN sent.
+	private async begin(needed: (client: PgPoolClient) => boolean, retry = true): Promise<PgTransaction> {
+		const tx = new PgTransaction(await this.pool.connect());
+		if (!needed(tx.client)) return tx;
 		try {
-			await client.query('BEGIN');
-			return client;
+			await tx.client.query('BEGIN');
+			tx.begun = true;
+			return tx;
 		} catch (e) {
-			client.release(asError(e));
-			if (retry && isConnectionLost(e)) return this.begin(false);
+			tx.release(asError(e));
+			if (retry && isConnectionLost(e)) return this.begin(needed, false);
 			throw e;
 		}
 	}
 
 	async beginTransaction(modes?: TransactionModes): Promise<TransactionHandle> {
 		const settings = setTransactionStatement(modes);
-		const tx = await translate(async () => new PgTransaction(await this.begin()));
+		const tx = await translate(() => this.begin(() => true));
 		if (settings) await firstStatement(this, tx, settings);
 		return tx;
 	}
@@ -347,6 +409,46 @@ export class PgEngine implements RowCountingEngine {
 		params?: unknown[],
 	): Promise<CountedRows<T>> {
 		return counted(await statement(open(handle).client, sql, params));
+	}
+
+	queryInOneFlight<T>(first: MappedStatement, statement: MappedStatement): Promise<CountedRows<T>> | undefined {
+		// `PgPoolClient` promises only text queries. The clients of this pg's own pool take a flight too.
+		const fits = this.pool instanceof pg.Pool && fitsOneFlight(statement) && canFly();
+		return fits ? this.oneFlight<T>(first, statement) : undefined;
+	}
+
+	// A flight that is lost with its connection is not sent again, with or without a COMMIT in it: it may have been
+	// committed, a statement can have effects that a rollback does not undo, and no answer proves that nothing ran. A
+	// gateway or a pooler can drop the answers and pass on only PostgreSQL's error that it ended the session.
+	private async oneFlight<T>(first: MappedStatement, statement: MappedStatement): Promise<CountedRows<T>> {
+		const stale = (client: PgPoolClient): boolean => {
+			const idle = Date.now() - (this.lastUsed.get(client) ?? 0);
+			return idle < 0 || idle > TRUSTED_IDLE_MS;
+		};
+		const last = RETURNS_NO_ROWS.test(statement.sql) ? Step.commit : Step.statement;
+		const flight = await translate(async () => new OneFlight(first, statement, last, pgTypeParsers));
+		const tx = await translate(() => this.begin(stale));
+		if (tx.begun) flight.step = Step.first;
+		let result: pg.QueryResult;
+		try {
+			(tx.client as PgPoolClient & { query(query: pg.Submittable): unknown }).query(flight);
+			result = await flight.result;
+		} catch (e) {
+			const sessionEnded = flight.step >= Step.commit && isConnectionLost(e);
+			const connected = isServerError(e) || flight.answered;
+			if (!connected || flight.step === Step.begin || sessionEnded) tx.release(asError(e));
+			// In the COMMIT step too: a cancel request can land before the COMMIT runs, with the transaction still open.
+			else await this.rollbackTransaction(tx);
+			const { refused } = [undefined, first, statement][flight.step] ?? {};
+			try {
+				return translatePgError(e, ENGINE);
+			} catch (error) {
+				throw refused ? refused(error) : error;
+			}
+		}
+		if (last === Step.commit) tx.release();
+		else await this.commitTransaction(tx);
+		return counted(result);
 	}
 
 	async destroy(): Promise<void> {

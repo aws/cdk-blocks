@@ -455,6 +455,10 @@ const NOT_LISTED: Record<string, { runs: string[]; why: string }> = {
 		why: 'computes its own tables',
 	},
 	'bb-auth/dist/migrate/transform.js': { runs: ['Object.values().flatMap'], why: 'computes its own table' },
+	'bb-database/dist/engines/connection-watch.js': {
+		runs: ['new #ConnectionWatch'],
+		why: 'creates its own exported watch',
+	},
 	'bb-database/dist/engines/pg-engine.js': { runs: ['../errors.js#translated'], why: 'creates its own function' },
 	'bb-database/dist/engines/pglite-cluster.js': {
 		runs: ['../constants.js#quoteIdent', '../errors.js#translated'],
