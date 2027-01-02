@@ -1,5 +1,155 @@
 # @aws-cdk-blocks/bb-kv-store
 
+## 1.1.0
+
+### Minor Changes
+
+- 619f567: The local mock of `KVStore` and `LegacyKVStore` reads the environment variable `BLOCKS_KV_MOCK_IN_MEMORY`. Set to `1` or `true`, the mock loads `store.json` and never writes it, for a test suite or a seed script that makes many writes: each write puts the whole store in the file, so 8,000 writes one after the other take about 32 s with the file and 0.1 s without it. The default is unchanged.
+- adcc277: Add `appendToList(key, field, items)` to `KVStore`. It appends items to a list field of a stored object value in one atomic step and returns the new list, so two callers that append at the same time no longer lose an append to a `get` and `put` of the whole value. On AWS it is one DynamoDB `UpdateItem` with `list_append`; the local mock applies the same change with no `await` between its read and its write.
+
+  The key must hold a value: a key with no value throws `ConditionalCheckFailedException` (409, not retriable), so a stored value keeps passing the schema. A field that is absent starts as an empty list. With a `schema`, the items are validated against the schema of the field before the call. Items the AWS SDK cannot send to DynamoDB, such as `NaN` or a `Date`, throw `ValidationFailedException` in both runtimes. The field cannot be a key field, an indexed field, or the `ttl` field, and the TypeScript types accept only list fields and their element type.
+
+- 3e49417: feat(bb-kv-store): `KVStore.increment()` adds to a number field atomically
+
+  `increment(key, field, { by, ifExists })` adds `by` (a safe integer, default
+  `1`, negative to subtract) to one top-level number field of a value and returns
+  the new value. Concurrent calls lose no update, so a counter no longer needs a
+  `get` followed by a `put`. On AWS it is one DynamoDB `UpdateItem` with `ADD`;
+  the local mock reads, checks and writes the item in one step.
+
+  An absent item is created with the key and the field alone when the schema
+  accepts that value, or when the store has no schema. When the schema needs more
+  fields, or with `{ ifExists: true }`, `increment` only updates an item that
+  exists and throws `ConditionalCheckFailedException` (409, not retriable) for an
+  absent key. A field that is not a number field of the store, or a `by` that is
+  not a safe integer, is `InvalidQueryException`; a stored field that is not a
+  number, or a stored value that is not an object, is `ValidationFailedException`.
+  The field type is checked at compile time too: only the number fields of the
+  value, other than the key fields, are accepted.
+
+### Patch Changes
+
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- 3859e47: On AWS, `KVStore` `getBatch`, `putBatch` and `deleteBatch` now send up to 16 DynamoDB requests at a time instead of one after another, share that limit between parallel batch calls on one store, and slow down while DynamoDB throttles, so a large batch finishes much sooner, and when a request fails the entries already written are no longer always the first ones of the batch.
+- d26646e: In local development, a dev server killed while `KVStore` writes its data file no longer leaves the file cut short, which made the store empty at the next start. The store now writes a temporary file and renames it over `store.json`. Deployed apps are not affected.
+- cd5cbb5: In local development, a failed `KVStore.put()` no longer leaves the rejected value in memory where a later write could save it to disk.
+- a35c102: In local development, when `KVStore` can't save its data file and can't remove its temporary file either, the error you see is now the one from the save. The `KnowledgeBase` design notes say which throttling failure rates come from a model of Bedrock.
+- 82bc015: `KVStore` cursors now carry a tag of the store that issued them, so `query()` and `scan()` reject a cursor from another store with the same key shape with `InvalidQueryException`, while cursors issued by 1.0.0 are still accepted.
+- 101b18c: `KVStore` now rejects an index name that DynamoDB doesn't accept (3 to 255 characters, each a letter, a digit, `_`, `-` or `.`). The constructor throws `KVStoreErrors.InvalidQuery`, naming the store, the index and the rule, both locally and at synth. Before, such a name worked locally and passed synth, and the deploy then failed minutes in.
+- cba02e7: Fix building the package from source on a Windows (CRLF) checkout: the README snippet check now reads `README.md` with LF line endings. No runtime change.
+- 4ebc833: In a sandbox, a KVStore index change that DynamoDB refuses no longer leaves the stack without its table. The index manager now checks index names before it deletes the table and, if DynamoDB refuses the new table or the wait for the delete fails, creates the table again with its previous indexes and settings and writes its items back before it fails. The next deploy with the cause fixed then works. Status checks after the delete are tried again on throttling and 5xx errors, the SDK retries `LimitExceededException` (too many table operations at once in the account), and a `CreateTable` answered with `ResourceInUseException` is checked before anything else is created or written, so a table created by a call whose response was lost gets its items back.
+- 1ed6e32: The `KVStore` tests no longer depend on an expiry date in January 2027. Behavior is unchanged.
+- e9f4af0: `KVStore` now throws a named `ValidationFailedException`, on the mock and on AWS, for a value, number key, condition operand or `ttlSeconds` that the AWS SDK cannot send to DynamoDB (such as `NaN`, `Infinity`, a `Date`, a symbol or a number outside the safe integer range), where AWS previously returned a 500 with no error name, and the mock now also rejects such a number key or query operand on `get`, `delete` and `query`, which it previously accepted.
+- 2de6d30: Type the list that KVStore `appendToList()` returns as the stored list, using the input type of the schema, so a schema that transforms or brands its values no longer gives a type the value does not have. A schema that only brands its list items now returns the unbranded item type.
+- 572ac31: Return schema-transformed arrays from KVStore reads while preserving undeclared stored fields outside those arrays.
+- 8cf1255: The logs of the Lambdas that run custom resources during a deploy now expire. These Lambdas are the provider framework functions for `AppSetting` secrets, `Database` migrations and `KVStore` indexes, plus Hosting's ISR tag-table seed and route-store writer. They used to log to `/aws/lambda/<function>`, which Lambda creates with no retention, so those logs were kept forever. Each one now logs to a log group the stack creates and deletes.
+
+  - `AppSetting`, `Database` and `KVStore`: the retention is `defaults.logRetention`.
+  - Hosting's ISR tag-table seed: the retention is `compute.logRetention`, or two weeks by default, the same as the revalidation worker. Its handler moves to the same log group.
+  - Hosting's route-store writer: the retention is one month. Its handler moves to the same log group.
+
+  The roles of these Lambdas, and of the handlers they call, now deny `logs:CreateLogGroup`, as `Auth`'s deploy-time Lambdas already did. A log line flushed after the stack has deleted a group can no longer recreate that group, with no retention, outside the stack.
+
+  Upgrading doesn't adopt or delete the `/aws/lambda/<function>` log groups that these Lambdas already created on a deployed stack. Those groups still keep their logs forever and stay behind when the stack is deleted. After upgrading, set a retention on them or delete them. Their names are `/aws/lambda/` followed by the function name, which CloudFormation usually starts with the stack name.
+
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 42e947d: The links to the design decisions in the `DESIGN.md` of `@aws-cdk-blocks/auth-common` and `@aws-cdk-blocks/bb-kv-store` now open on GitHub. They pointed at a file outside the published package, so they were dead on npm and in `node_modules`.
+- 4a999ab: Internal helpers that were only used inside their own file are no longer exported from that file. Nothing reachable through a package entry point changed.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-logger@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.

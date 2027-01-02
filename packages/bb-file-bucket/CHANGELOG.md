@@ -1,5 +1,151 @@
 # @aws-cdk-blocks/bb-file-bucket
 
+## 1.1.0
+
+### Minor Changes
+
+- 50fc4a6: Handle `FileBucketErrors.BatchIncomplete` when `FileBucket.deleteBatch()` receives individual deletion failures in an HTTP 200 response. The error reports the affected chunk's start index and size, failed count, and completed chunk count. Successful deletions remain applied and later chunks are left unattempted.
+- 10e476a: feat(bb-file-bucket): run a handler when an object is created (`onObjectCreated`)
+
+  `FileBucket` takes a new `onObjectCreated: { prefix?, suffix?, handler }` option. The handler runs in the background after an object lands in the bucket, including uploads that go straight to S3 through `putUrl()` or `createUploadHandle()`, `restoreVersion()`, and writes by any other client. It receives `{ path, size, versionId }`; `versionId` is set on versioned buckets (the default) and absent with `versioned: false`.
+
+  - On AWS, S3 sends `ObjectCreated` notifications, filtered by `prefix`/`suffix`, to a dedicated SQS queue that the backend's compute consumes, as it does for an `AsyncJob`. Only this bucket, in this account, can send to the queue. A handler that throws is retried, up to 3 attempts in total, and the event then moves to a dead-letter queue.
+  - `prefix` and `suffix` can contain spaces and other special characters: they are URL-encoded the way S3 encodes keys, which is the form S3 matches filters against. The handler runs for the same keys on AWS as locally: a key that matches only in its encoded form (suffix `1` and key `report!`, encoded `report%21`) is dropped before the handler.
+  - Locally, every matching write runs the handler asynchronously, with the same retry count.
+  - Delivery is at least once and unordered: handlers must tolerate duplicates and reordering. The README shows reading the notified version with `get(path, { versionId })` and keying outputs by path and version.
+  - `event.path` is always a key FileBucket accepts: an object another client wrote under a key FileBucket rejects (such as one with a newline) fails with `ValidationFailed` before the handler runs and ends up in the dead-letter queue.
+  - A folder marker (a key ending in `/`, such as the empty object the S3 console creates for "Create folder") doesn't run the handler and isn't retried; a warning is logged.
+  - A handler that writes into its own bucket under a key matching the filter triggers itself; the README shows how to avoid that.
+  - Not supported on a bucket wrapped with `FileBucket.fromExisting`; that combination fails synth and the local mock.
+
+  Buckets without `onObjectCreated` provision nothing new. `@aws-cdk-blocks/bb-file-bucket` now depends on `@aws-cdk-blocks/bb-async-job`. `aws-cdk-blocks` re-exports `ObjectCreatedOptions`, `ObjectCreatedEvent` and `ObjectCreatedContext`.
+
+### Patch Changes
+
+- 8ab98f2: The local `FileBucket` mock now treats a key that is only a prefix of other keys as missing, matching AWS. With only `docs/readme.txt` written, `get('docs')` and `get('docs', { versionId: 'readme.txt' })` return `null` instead of throwing `EISDIR`, and `restoreVersion('docs', ...)` throws `VersionNotFound`.
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- 95bfa10: On AWS, `FileBucket.listVersions(path)` no longer reads the versions of every other key that starts with `path`, so listing `img1` in a bucket that also holds `img10`, `img11` and so on takes at most one more S3 request than `img1` alone needs.
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- 5290e0a: The client response middleware of `Realtime` and `FileBucket` now keeps every own JSON key of an API response, including `__proto__`, as an ordinary data property, and every object it returns has `Object.prototype` as its prototype. Channel and file descriptors still hydrate into live client handles. Apps need no changes.
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 23386c6: Removed code nothing uses: a compiled file in `@aws-cdk-blocks/bb-file-bucket` that its exports never pointed to, and a development-only dependency of `@aws-cdk-blocks/bb-agent`. Imports, including `@aws-cdk-blocks/bb-file-bucket/mock-middleware`, work as before.
+- e810a67: `FileBucket` writes its `corsRules` origins in lower case, the case a browser sends in its `Origin` header. An ALB door's `HostingUrl` keeps the capitals of the load balancer's DNS name, and S3 compares `AllowedOrigin` case-sensitively, so a bucket CORS rule with that URL copied from `HostingUrl`, as the FileBucket README says to, blocked every upload and download from the page. The Hosting README now says the ALB URL keeps its capitals.
+- ab336e7: In local development, presigned URLs now handle conditional and range requests like S3. A download sends an `ETag` and answers `If-Match`, `If-None-Match` and a single `Range`. An upload with `If-None-Match: *` returns 412 instead of overwriting an existing file. An upload with `If-Match` returns 412 when the file has another `ETag`, and 404 when there is no file.
+- 1a5af9b: The local dev file server now reads objects through `FileBucket.get()` instead of reading the mock's files itself. A download URL for a key that is only a directory of the mock's storage (`dir` when `dir/x.txt` exists) now returns 404; before, it ended the dev server process with an uncaught `EISDIR`. Two other local answers change: a `versionId` added by hand to the URL of a bucket that is not versioned returns the current object instead of 404, and a download for a bucket that is not registered returns 500, as an upload does. A write to a key that has a folder where its file would go now fails with `ValidationFailed` (HTTP 400 from the dev server) and stores nothing; before, it failed with `EISDIR` and left the metadata of the refused body behind, and on a versioned bucket a version of it. A file URL with a malformed percent escape now returns 400 instead of ending the process.
+- 9918a17: The local FileBucket mock now keeps delete markers in a versioned key's history. After uploading, deleting, and re-uploading a key, permanently deleting the newest version makes the earlier delete marker current again, so `get()` returns `null`, `scan()` omits the key, and no data version is reported as current, matching S3.
+- 5bb9e0b: The local `FileBucket` mock no longer applies the bucket's current `allowedContentTypes` / `maxUploadBytes` upload constraints to `restoreVersion()`. Restoring a version stored before the constraints were lowered now works locally, matching the AWS runtime's CopyObject; the constraints still apply to new uploads.
+- e973876: `FileBucket.scan()` in local development now lists keys in UTF-8 byte order, matching a general-purpose S3 bucket.
+- cf4e705: FileBucket now rejects object keys and scan prefixes containing unpaired surrogates with `ValidationFailed`. This prevents a local write from changing a different key before `onObjectCreated` fails to encode the filename.
+- 1ecd06a: Give new local FileBucket versions UUID-suffixed IDs so re-uploading or restoring after permanent deletion does not reuse saved version references, including across dev-server restarts. Preserve existing numeric version files, metadata, download URLs, and equal-timestamp ordering without a migration or persistent counter. References already reused by an older mock cannot be repaired retroactively. The AWS runtime is unchanged.
+- 4adebcd: The local FileBucket server now honors byte ranges regardless of capitalization. A request for `Range: Bytes=2-5` returns the same four bytes as `Range: bytes=2-5`.
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 598864b: Removed redundant tests. The starter templates' own tests now wait up to 60 seconds for the dev server to start, so a cold start on a slow machine no longer fails them. Behavior and public API are unchanged.
+- f9a6e94: Remove test assertions that duplicate what each test already checks about the current behavior. Tests only; no behavior change.
+- 590ae95: The S3 server access log bucket used by `FileBucket` and by the core config bucket is now defined in one shared helper, so the two cannot drift apart. The synthesized templates are unchanged.
+- 4a999ab: Internal helpers that were only used inside their own file are no longer exported from that file. Nothing reachable through a package entry point changed.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [2fdfac1]
+- Updated dependencies [8dbfa78]
+- Updated dependencies [4d0a639]
+- Updated dependencies [6ddecd9]
+- Updated dependencies [722180b]
+- Updated dependencies [10e476a]
+- Updated dependencies [296e9ee]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [0f0c781]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-async-job@1.0.1
+  - @aws-cdk-blocks/bb-logger@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.

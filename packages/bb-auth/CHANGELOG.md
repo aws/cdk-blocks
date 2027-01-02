@@ -1,5 +1,190 @@
 # @aws-cdk-blocks/bb-auth
 
+## 1.1.0
+
+### Minor Changes
+
+- e83b4a6: `Auth` can export Cognito's user-activity log to a stack-owned log group with `featurePlan: 'plus'` and the new `activityLog` option.
+- 9973910: `auth.admin.deleteUserSoftwareToken(username)` removes a user's authenticator app (TOTP), as Cognito's `AdminDeleteSoftwareToken` does, so an administrator can help a user who lost the device that generates their codes. Their next sign-in no longer asks for a TOTP code, and they can enrol a new authenticator; with `mfa: { mode: 'required' }` and no other factor, that sign-in walks them through TOTP setup again. It is idempotent: a user with no authenticator app succeeds without a change. An unknown user fails with `UserNotFoundException`, and a username Cognito refuses with `InvalidParameterException`, locally and on AWS. Other MFA factors and the user's sessions are left as they are. The method is a `lifecycle` admin action, and that action's IAM grant now includes `cognito-idp:AdminDeleteSoftwareToken` on the user pool.
+- cac270f: `auth.admin.createUser` takes a `messageAction` option, `'RESEND'` or `'SUPPRESS'`, as Cognito's `AdminCreateUser` does. `createUser(username, { messageAction: 'RESEND' })` sends the invitation again to a user who has not signed in yet with a new temporary password (the one you pass, else a generated one), so the old one stops working, without creating a user. A user that does not exist is refused with `UserNotFoundException`, and one that has already signed in with `UnsupportedUserStateException`. `suppressInvite: true` keeps working and means `messageAction: 'SUPPRESS'`, but it is deprecated, and `AdminCreateInit` now makes the two options exclusive. A pair that disagrees, passed from plain JavaScript, is refused with `InvalidParameterException`.
+- 0ed658e: A `type: 'oidc'` provider of a `store: 'builtin'` block takes a new option, `keepSessionWithoutRefreshToken`. Some providers issue no refresh token to a web client, Google among them unless the sign-in asks for `access_type=offline`. Such a session ends when the provider's access or ID token expires, about an hour after sign-in, although its cookie lasts `session.ttlSeconds`. With `keepSessionWithoutRefreshToken: true`, a sign-in from that provider that got no refresh token lasts `session.ttlSeconds` from sign-in instead, like its cookie and its row in the session store. The block never tries a refresh for it, so neither use nor `getAuthSession({ forceRefresh: true })` extends it or ends it early.
+
+  The trade-off: nothing checks the user with the provider again before the session ends, so a user disabled or removed at the provider stays signed in for up to `session.ttlSeconds`. The provider's tokens keep their own expiry. Turning the option off, removing the provider from `providers`, or changing its `issuer` ends the sessions it kept once their provider token has expired. The option is off by default. It is not accepted on `github()`, `customOauth2()` or `stubIdp()` entries, or on a default-store block's `type: 'oidc'` entry.
+
+  **Some sessions get shorter without the option.** This affects a `store: 'builtin'` `type: 'oidc'` provider that issued no refresh token, whose access token is opaque (not a JWT) and outlives its ID token. Such a session now ends when the ID token expires; before, it ran until the access token's `expires_in`. With an ID token that lasts 10 hours and an opaque access token that lasts 24, for example, users are signed out after 10 hours instead of 24, including those already signed in when you upgrade. To keep these sessions longer, request a refresh token (many providers issue one for the `offline_access` scope: `scopes: ['openid', 'email', 'profile', 'offline_access']`), or turn on `keepSessionWithoutRefreshToken`.
+
+- a192583: `Auth` (`store: 'builtin'`): a directly federated provider can now hand its own tokens to `onSignIn`. Set `exposeProviderTokens: true` on a `type: 'oidc'` entry (or spread it onto a `github()`, `customOauth2()` or `stubIdp()` entry), and `onSignIn` receives that sign-in's `refreshToken` and `accessToken`, with their expiry times when the provider states them, as `providerTokens` in a new third argument. An app that offers Sign in with Apple can keep the refresh token, encrypted, and revoke it at Apple when the user deletes their account, as App Store Review Guideline 5.1.1(v) requires; the README shows how. The option is off by default, and an `onSignIn` that takes only `(user, context)` works unchanged. This option sends the tokens to no client, logs none of them and writes none to an audit record (separately, with `allowBearerAuth: true`, `/exchange` still returns the provider's access and refresh tokens to the native client that signed in, as before, unless it sends `tokens: false`), and `providerTokens` is not enumerable, so serializing or logging the argument leaves them out. A default-store block refuses the option: Cognito does not pass the provider's tokens on.
+- c7da235: `Auth` can open a session for an identity your own backend code verified: a native Sign in with Apple identity token, a magic link, a wallet signature. Declare a `type: 'verified'` provider on a `store: 'builtin'` block and call `auth.signInVerified(providerId, { subject, claims?, groups? }, context)` once your check has passed. The session cookie, the session record, `validateUser`, `onSignIn` and the audit records are those of any other sign-in.
+
+  - The block verifies nothing here: it trusts the identity you pass.
+  - The user's `userId` is `verified:<providerId>:<subject>`, so it can never equal another provider's. The provider id must not contain `:`.
+  - The session lasts `session.ttlSeconds` from sign-in. Nothing extends it. Removing the provider from `providers` does not end its sessions: they are refused while it is gone and work again when it is restored. To end every session signed in before a given time (for example after a flaw in your verification), set `sessionsValidFrom` on the provider.
+  - `iss`, `sub` and `auth_time` in the claims you pass are ignored: the block sets them.
+  - A `type: 'verified'` provider has no sign-in route and no `signIn:<id>` action, and `getSignInUrl()` does not accept its id. `signInVerified()` is a compile error on a block without such a provider.
+
+- 1701d64: `Auth` takes `session: { hostPrefix: true }`, which names its session, auto-sign-in and pending sign-in cookies with the `__Host-` prefix (`__Host-auth_<id>`, `__Host-autosignin_<id>`, `__Host-authpending_<id>`) and reads them only under those names. When apps are served at sibling addresses under one registrable domain, a page on one of them can no longer plant a cookie under these names for another. Turning it on signs everyone out once. The prefix needs `Secure`, so in local dev and behind a front door served over plain HTTP the cookies keep their plain names and the block logs a warning once.
+
+  Skew protection takes `hostPrefix: true` (`frontDoor.features.skewProtection`), which names the build-pin cookie `__Host-dpl`, sets it with `Secure`, and reads only that name, so a sibling subdomain can't pin a visitor to an older build. Turning it on drops existing pins once.
+
+  Both are off by default, and nothing changes without them.
+
+### Patch Changes
+
+- 2af2c51: The README's roles section and DESIGN.md now say that on AWS, `admin.addUserToGroup` and `admin.removeUserFromGroup` take effect once Cognito's group-membership read reflects them. Cognito doesn't document read-after-write consistency for that read, and a read sent a fraction of a second after a change has returned the old membership. Code that changes a group and immediately calls `requireRole`, `admin.getUser` or `admin.listGroupsForUser` should retry briefly. Behavior is unchanged.
+- ebbf89a: Reuse CDK synth results in Auth tests: check the guard error and unchanged baseline from the same rejected synth, and compare the same default-sender and SES-sender templates in the email configuration and upgrade tests. This removes duplicate synths without changing runtime behavior or synthesized infrastructure.
+- e5c661f: The local user pool now refuses a password in the format Cognito refuses: one that begins or ends with whitespace, or contains a line break. `signUp`, `confirmResetPassword`, `updatePassword` (the old and the new password), `auth.admin.setUserPassword` and the `temporaryPassword` of `auth.admin.createUser` answer `InvalidParameterException` (status 400) for such a password under `npm run dev` and in tests, the same answer Cognito gives on AWS. Before, the local user pool stored the password, so a sign-up that worked locally failed after deploy. Other whitespace inside a password is still allowed.
+- e103a68: The local user pool now refuses usernames and passwords that Cognito refuses (an empty username, one over 128 characters or containing whitespace or control characters, and a password over 256 characters) with `InvalidParameterException` before storing anything.
+- 88e67ad: Run the Auth property snapshots in one CDK process with a separate app and stack per configuration.
+- 62eb34e: `Auth` reports `@aws-cdk-blocks/bb-auth:RemovalPolicyUnset` only when the user pool would be deleted outside a sandbox: `removalPolicy` is unset, the stack default is `RemovalPolicy.DESTROY`, and the deployment is not a sandbox. Before, every `Auth` without `removalPolicy` got the warning on every synth, including under `BlocksPresets.production`, which retains the pool, and in a sandbox, where the pool is meant to be deleted.
+- b5cc142: Removed an unused internal method of the `Auth` session store that replaced a session without checking that it was unchanged. Nothing called it, so behaviour is unchanged.
+- d8b3d99: Reuse parsed TypeScript declarations when testing the Auth README, migration, and multi-block snippets. Each snippet still resolves its own dependencies and runs a full type check against the current files.
+- eccd935: Internal: run Auth unit tests in isolated working directories.
+- 5df8265: The `Authenticator` now shows the setup key when sign-in requires a user to set up an authenticator app (`mfa: { mode: 'required', types: ['TOTP'] }`). Before, it asked for a code without showing the key, so a user with no authenticator app enrolled could not finish signing in.
+- 3d73cc2: Fix a unit test runner assertion that failed when the OS temporary directory is reached through a symlink, as on macOS.
+- 98c16a1: The test that loads the documented two-`Auth` snippets no longer reads the README of the removed `foundations` package. Only the test changed; behaviour and the public API are unchanged.
+- 5ae853c: The compile-time type test of `Auth` (`src/types-test.ts`) now gives the same result in an incremental build as in a full one. Three of its negative cases were reported on a different line when TypeScript checked the package's files in a different order, so `tsc --build` failed after an edit to an unrelated file and kept failing until a forced rebuild. Behaviour and the public types are unchanged.
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 8cf1255: The logs of the Lambdas that run custom resources during a deploy now expire. These Lambdas are the provider framework functions for `AppSetting` secrets, `Database` migrations and `KVStore` indexes, plus Hosting's ISR tag-table seed and route-store writer. They used to log to `/aws/lambda/<function>`, which Lambda creates with no retention, so those logs were kept forever. Each one now logs to a log group the stack creates and deletes.
+
+  - `AppSetting`, `Database` and `KVStore`: the retention is `defaults.logRetention`.
+  - Hosting's ISR tag-table seed: the retention is `compute.logRetention`, or two weeks by default, the same as the revalidation worker. Its handler moves to the same log group.
+  - Hosting's route-store writer: the retention is one month. Its handler moves to the same log group.
+
+  The roles of these Lambdas, and of the handlers they call, now deny `logs:CreateLogGroup`, as `Auth`'s deploy-time Lambdas already did. A log line flushed after the stack has deleted a group can no longer recreate that group, with no retention, outside the stack.
+
+  Upgrading doesn't adopt or delete the `/aws/lambda/<function>` log groups that these Lambdas already created on a deployed stack. Those groups still keep their logs forever and stay behind when the stack is deleted. After upgrading, set a retention on them or delete them. Their names are `/aws/lambda/` followed by the function name, which CloudFormation usually starts with the stack name.
+
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 598864b: Removed redundant tests. The starter templates' own tests now wait up to 60 seconds for the dev server to start, so a cold start on a slow machine no longer fails them. Behavior and public API are unchanged.
+- f9a6e94: Remove test assertions that duplicate what each test already checks about the current behavior. Tests only; no behavior change.
+- ae00f24: The test helper that checks every IAM role carries `defaults.permissionsBoundary` and is listed in the IAM report now has one definition in `@aws-cdk-blocks/core` instead of a copy in five packages' tests. Behaviour is unchanged.
+- e44f03d: The synth test for a deployed stack without a stub identity provider now synthesizes without the sandbox context, so it covers the deployment its name describes. Behaviour is unchanged.
+- 80fecc3: A refresh through the stub IdP now keeps the scope granted at sign-in. Before, every refresh answered `openid email profile`, even for a sign-in that asked for less. A refresh token the stub issued before this change still refreshes, to `openid email profile` as before. Rotation and revocation are still remembered per Lambda instance, so on a sandbox a spent or revoked refresh token can still refresh at another instance.
+- 4a999ab: Internal helpers that were only used inside their own file are no longer exported from that file. Nothing reachable through a package entry point changed.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [74a0338]
+- Updated dependencies [b502826]
+- Updated dependencies [557f84a]
+- Updated dependencies [5df8265]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [3859e47]
+- Updated dependencies [d26646e]
+- Updated dependencies [619f567]
+- Updated dependencies [cd5cbb5]
+- Updated dependencies [a35c102]
+- Updated dependencies [adcc277]
+- Updated dependencies [82bc015]
+- Updated dependencies [3e49417]
+- Updated dependencies [101b18c]
+- Updated dependencies [cba02e7]
+- Updated dependencies [4ebc833]
+- Updated dependencies [1ed6e32]
+- Updated dependencies [e9f4af0]
+- Updated dependencies [2de6d30]
+- Updated dependencies [572ac31]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [42e947d]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [f11f0a6]
+- Updated dependencies [81190fd]
+- Updated dependencies [8ebe82f]
+- Updated dependencies [1cd3cc2]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-app-setting@1.0.1
+  - @aws-cdk-blocks/auth-common@1.0.1
+  - @aws-cdk-blocks/bb-kv-store@1.1.0
+  - @aws-cdk-blocks/bb-logger@1.0.1
+  - @aws-cdk-blocks/bb-secret@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.1 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0 and 1.0.0-rc.1.
