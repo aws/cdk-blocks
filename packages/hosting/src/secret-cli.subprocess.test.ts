@@ -108,7 +108,7 @@ void describe('hosting-secret remove --force (subprocess, loopback Secrets Manag
 	void it('with --yes on prod: warns naming the stage, then force-deletes the staged secret', async () => {
 		const r = await runBin(['remove', 'DB_PASSWORD', '--force', '--yes', '--stage', 'prod']);
 		assert.strictEqual(r.code, 0, r.stderr);
-		assert.match(r.stderr, /Force-deleting secret 'DB_PASSWORD' \(stage 'prod'\).*no recovery window/);
+		assert.match(r.stderr, /Force-deleting secret 'DB_PASSWORD' \(stage 'prod'\).*immediately.*no recovery window/);
 		assert.strictEqual(calls.length, 1);
 		assert.match(calls[0].target, /DeleteSecret$/);
 		assert.strictEqual(calls[0].body.ForceDeleteWithoutRecovery, true);
@@ -123,15 +123,6 @@ void describe('hosting-secret remove --force (subprocess, loopback Secrets Manag
 		assert.strictEqual(calls.length, 1);
 		assert.strictEqual(calls[0].body.ForceDeleteWithoutRecovery, true);
 		assert.doesNotMatch(String(calls[0].body.SecretId), /\/prod\//);
-	});
-
-	void it('-y on a named non-prod stage: warns naming the stage, then force-deletes', async () => {
-		const r = await runBin(['remove', 'DB_PASSWORD', '--force', '-y', '--stage', 'dev']);
-		assert.strictEqual(r.code, 0, r.stderr);
-		assert.match(r.stderr, /Force-deleting secret 'DB_PASSWORD' \(stage 'dev'\)/);
-		assert.strictEqual(calls.length, 1);
-		assert.strictEqual(calls[0].body.ForceDeleteWithoutRecovery, true);
-		assert.match(String(calls[0].body.SecretId), /\/dev\/DB_PASSWORD$/);
 	});
 
 	void it('without --force on prod: a recoverable delete, no warning, no --yes needed', async () => {

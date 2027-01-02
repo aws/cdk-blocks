@@ -46,7 +46,6 @@ void describe('shared feature warnings', () => {
       );
       const out = stderrChunks.join('');
       assert.ok(out.includes('Nitro WebSocket support'));
-      assert.ok(out.includes('WebSocket'));
       assert.ok(out.includes('⚠️'), 'must be a warning, not an error');
     });
   });

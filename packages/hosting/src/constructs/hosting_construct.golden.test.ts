@@ -4,11 +4,10 @@
 /**
  * Golden regression guard for the DEFAULT CloudFront path.
  *
- * The sibling `*.snapshot.test.ts` only smoke-checks that synth produces
- * resources; it does NOT catch logical-ID / resource drift — which is the exact
- * danger of any refactor that touches the CloudFront construction path (a moved
- * logical ID makes CloudFormation REPLACE the resource → S3 data loss / CF domain
- * churn; see hosting-revamp doc 10 §10.1).
+ * Logical-ID / resource drift is the exact danger of any refactor that touches
+ * the CloudFront construction path (a moved logical ID makes CloudFormation
+ * REPLACE the resource → S3 data loss / CF domain churn; see hosting-revamp doc
+ * 10 §10.1).
  *
  * This test pins the WHOLE template of the default CloudFront stack (SPA + SSR)
  * to a committed golden (`*.template.json`), normalized only for content hashes

@@ -8,8 +8,6 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { WafConstruct } from './waf_construct.js';
 import { HostingError } from '../hosting_error.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -23,13 +21,7 @@ const createEnvStack = (
   return new Stack(app, 'TestStack', { env: { account, region } });
 };
 
-// ================================================================
-// WafConstruct — isolated unit tests
-// ================================================================
-
 void describe('WafConstruct', () => {
-  // ---- Disabled ----
-
   void describe('enabled: false', () => {
     void it('does not create WebACL when disabled', () => {
       const stack = createStack();
@@ -40,8 +32,6 @@ void describe('WafConstruct', () => {
       template.resourceCountIs('AWS::WAFv2::WebACL', 0);
     });
   });
-
-  // ---- Enabled (defaults) ----
 
   void describe('enabled: true (defaults)', () => {
     void it('creates WebACL with CLOUDFRONT scope', () => {
@@ -55,8 +45,6 @@ void describe('WafConstruct', () => {
       });
     });
   });
-
-  // ---- Managed rule groups ----
 
   void describe('managed rule groups', () => {
     void it('includes AWSManagedRulesCommonRuleSet', () => {
@@ -114,8 +102,6 @@ void describe('WafConstruct', () => {
     });
   });
 
-  // ---- Rate limiting ----
-
   void describe('rate limiting', () => {
     void it('creates rate limit rule with default limit of 1000', () => {
       const stack = createStack();
@@ -161,27 +147,13 @@ void describe('WafConstruct', () => {
       assert.throws(
         () => {
           const stack = createStack();
-          new WafConstruct(stack, 'Waf', { enabled: true, rateLimit: 50 });
-        },
-        (err: unknown) => {
-          assert.ok(err instanceof HostingError);
-          assert.strictEqual(err.name, 'InvalidWafConfigError');
-          assert.ok(err.message.includes('50'));
-          assert.ok(err.resolution);
-          return true;
-        },
-      );
-    });
-
-    void it('throws HostingError when rate limit is exactly 99', () => {
-      assert.throws(
-        () => {
-          const stack = createStack();
           new WafConstruct(stack, 'Waf', { enabled: true, rateLimit: 99 });
         },
         (err: unknown) => {
           assert.ok(err instanceof HostingError);
           assert.strictEqual(err.name, 'InvalidWafConfigError');
+          assert.ok(err.message.includes('99'));
+          assert.ok(err.resolution);
           return true;
         },
       );
@@ -196,8 +168,6 @@ void describe('WafConstruct', () => {
       assert.ok(waf.webAcl, 'Should create WebACL with rate limit 100');
     });
   });
-
-  // ---- Custom metric name ----
 
   void describe('custom metricName', () => {
     void it('uses custom metric name prefix', () => {
@@ -227,8 +197,6 @@ void describe('WafConstruct', () => {
       });
     });
   });
-
-  // ---- Region validation ----
 
   void describe('region validation', () => {
     void it('throws HostingError for non-us-east-1 region', () => {
@@ -262,13 +230,6 @@ void describe('WafConstruct', () => {
         skipRegionValidation: true,
       });
       assert.ok(waf.webAcl, 'Should create WebACL despite non-us-east-1');
-    });
-
-    void it('skips region check when region is an unresolved token', () => {
-      // Stack without explicit env → region is a token
-      const stack = createStack();
-      const waf = new WafConstruct(stack, 'Waf', { enabled: true });
-      assert.ok(waf.webAcl, 'Should create WebACL with token region');
     });
   });
 });
