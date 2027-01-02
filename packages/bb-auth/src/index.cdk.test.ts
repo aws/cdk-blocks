@@ -249,6 +249,20 @@ describe('Auth (CDK) — synth-time option checks', () => {
 		);
 	});
 
+	test("featurePlan: 'lite' with refresh token rotation on (the default) throws and names the option", () => {
+		const lite = { featurePlan: 'lite' } as const;
+		for (const options of [
+			lite,
+			{ ...lite, session: { refreshTokenRotation: true } },
+			{ ...lite, providers: CORP, hostedUi: { domainPrefix: 'example' } },
+		]) {
+			const message = constructError(options);
+			assert.match(message, /`featurePlan: 'lite'` does not include refresh token rotation/);
+			assert.match(message, /`session: \{ refreshTokenRotation: false \}`/);
+			assert.match(message, /turn rotation off in one deploy and set `featurePlan: 'lite'` in the next/);
+		}
+	});
+
 	test('Email MFA on a BB-created pool without `email` throws and points at `email` and fromExisting', () => {
 		const message = constructError({ mfa: { mode: 'optional', types: ['EMAIL'] } });
 		assert.match(message, /`email: \{ fromAddress \}`/);

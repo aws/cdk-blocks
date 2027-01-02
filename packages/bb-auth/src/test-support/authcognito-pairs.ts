@@ -50,9 +50,10 @@ export const PAIRS: Record<string, Pair> = {
 		cognito: "new AuthCognito(stack, 'auth', { mfa: 'optional' })",
 		auth: "new Auth(stack, 'auth', { mfa: { mode: 'optional', types: ['SMS'] } })",
 	},
+	// Cognito refuses rotation on Lite. `AuthCognito` never turned it on; `Auth` does unless told not to.
 	fullAdminLite: {
 		cognito: "new AuthCognito(stack, 'auth', { admin: {}, featurePlan: 'lite', selfSignUp: true })",
-		auth: "new Auth(stack, 'auth', { admin: {}, featurePlan: 'lite', emailPassword: { selfSignUp: true } })",
+		auth: "new Auth(stack, 'auth', { admin: {}, featurePlan: 'lite', session: { refreshTokenRotation: false }, emailPassword: { selfSignUp: true } })",
 	},
 	// the pool-wide first-factor hint, restored as `users.preferredChallenge`.
 	// The OTP hints also enable that first factor in `AllowedFirstAuthFactors`.
