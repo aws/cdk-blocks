@@ -9,7 +9,7 @@ import { assertAwsCredentials } from './preflight-credentials.js';
 import { createCdkOutput, synthWarnings } from './cdk-output.js';
 import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
-import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
+import { BLOCKS_SANDBOX_DIR, DESTROY_SYNTH_CONTEXT_KEY } from '../common/constants.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ignoreClosedOutput, log } from './log.js';
@@ -102,11 +102,16 @@ export async function deployedStackExists(options: DeployedStackOptions): Promis
 }
 
 /**
- * CDK context every synth of a destroy passes: a destroy doesn't deploy the
- * frontend, so `Hosting` reuses an existing frontend build instead of running
- * `buildCommand` and the framework build (see common/frontend-build.ts).
+ * CDK context the production destroy's synth passes: a destroy doesn't deploy
+ * the frontend, so `Hosting` reuses an existing frontend build instead of running
+ * `buildCommand` and the framework build (see common/frontend-build.ts), and a
+ * stack name that only a deploy must refuse does not stop it (see
+ * {@link DESTROY_SYNTH_CONTEXT_KEY}).
  */
-export const DESTROY_SYNTH_CONTEXT: readonly string[] = ['--context', `${REUSE_FRONTEND_BUILD_CONTEXT}=true`];
+export const DESTROY_SYNTH_CONTEXT: readonly string[] = [
+  '--context', `${REUSE_FRONTEND_BUILD_CONTEXT}=true`,
+  '--context', `${DESTROY_SYNTH_CONTEXT_KEY}=true`,
+];
 
 /**
  * The prefix of the directory, inside the project's {@link BLOCKS_SANDBOX_DIR},
@@ -250,22 +255,6 @@ export function selectProductionStacks(
 }
 
 /**
- * How to delete the production stack when CDK Blocks refused its name in the
- * synth (see `checkStackNameAllowsResourceGroups`), or '' when it did not. It
- * names no `cdk destroy` command: that runs without `.env.production` and
- * `BLOCKS_STAGE`, so it could delete a stack of another account, Region or stage.
- */
-function reservedNameHint(stderr: string, options: DestroyOptions): string {
-  const refused = Array.from(stderr.matchAll(/Stack name '([^']+)' starts with 'aws'/g), (match) => match[1]);
-  const stackName = options.stackName ?? refused[0];
-  if (!stackName || !refused.includes(stackName)) return '';
-  return (
-    `If ${stackName} is already deployed, renaming it in the app does not help: the destroy then looks for the new name. ` +
-    `Delete it in the CloudFormation console, in the account and Region of your production deploy.`
-  );
-}
-
-/**
  * Synthesize the production app once into `assemblyDir` and return its
  * top-level stacks. A warning never stops the destroy, also in strict mode. An
  * error annotation does: a failed context lookup is one, and the app then
@@ -296,7 +285,7 @@ function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.Proc
     const detail = stderr || (e instanceof Error ? e.message : String(e));
     throw new Error(
       `Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail.trimEnd()}\n` +
-        (reservedNameHint(stderr, options) || `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`),
+        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`,
     );
   } finally {
     synthLock.release();

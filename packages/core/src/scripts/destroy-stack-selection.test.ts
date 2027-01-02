@@ -552,26 +552,19 @@ describe('the production destroy', { skip }, () => {
     assert.strictEqual(run.cdkRan, false);
     assert.deepStrictEqual(lookups, []);
     assert.ok(run.output.includes(`so nothing was deleted: ${error}\nFix the error, then run \`npm run destroy\` again.`), run.output);
-    assert.doesNotMatch(run.output, /CloudFormation console/);
     assert.deepStrictEqual(assemblyDirs(), []);
+  });
 
-    // A refused stack name: the message says where to delete the stack, not to fix the name and retry.
-    const refused = "ERROR Stack name 'aws-shop-prod' starts with 'aws'. (Construct Annotations)\n   Shop\nSynthesis finished with errors";
-    const env = { ZZ_SYNTH_STDERR: refused, ZZ_SYNTH_EXIT: '1' };
-    const app = { Shop: stackArtifact('us-east-1', [], 'aws-shop-prod'), 'live-prod': stackArtifact('us-east-1') };
-    const reserved = await runDestroy('aws-shop-prod', app, env, ['aws-shop-prod']);
-    assert.strictEqual(reserved.failed, true, reserved.output);
-    assert.strictEqual(reserved.cdkRan, false);
-    assert.match(reserved.output, /If aws-shop-prod is already deployed.*CloudFormation console, in the account and Region of your production deploy\./);
-    assert.doesNotMatch(reserved.output, /Fix the error/);
-    // That command would run without .env.production and BLOCKS_STAGE.
-    assert.doesNotMatch(reserved.output, /cdk destroy/);
-    // Refused on another stack than the one to delete: never suggest deleting that one.
-    const other = await runDestroy('live-prod', app, env);
-    assert.strictEqual(other.failed, true, other.output);
-    assert.doesNotMatch(other.output, /CloudFormation console/);
-    assert.match(other.output, /Fix the error, then run `npm run destroy` again\./);
-    assert.deepStrictEqual(assemblyDirs(), []);
+  it('deletes a stack whose name starts with aws, also in strict mode', async () => {
+    const warning = "WARNING Stack name 'aws-shop-prod' starts with 'aws'. (Construct Annotations)\n   aws-shop-prod";
+    const run = await runDestroy('aws-shop-prod', undefined, { ZZ_SYNTH_STDERR: warning, CDK_STRICT: 'true' }, ['aws-shop-prod']);
+    assert.strictEqual(run.failed, false, run.output);
+    assert.ok(run.output.includes(warning), run.output);
+    assert.ok(run.argv.includes('destroy') && run.argv.includes('aws-shop-prod'), run.argv.join(' '));
+    // With this context the name is a warning and not an error (see blocks-stack.test.ts).
+    const synth = readFileSync(synthLog, 'utf-8').split('\n');
+    assert.strictEqual(synth[synth.indexOf('destroySynth=true') - 1], '--context', synth.join(' '));
+    assert.ok(synth.includes('--strict=false'), synth.join(' '));
   });
 
   it('finishes a teardown that left the monitoring stack behind', async () => {

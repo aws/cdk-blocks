@@ -20,6 +20,7 @@ import { getComputes } from './compute/compute-registry.js';
 import type { DefaultComputeFactory } from './compute/default-compute-factory.js';
 import { BlocksPresets, BlocksStack, Scope } from './index.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from '../rpc-dispatch.js';
+import { DESTROY_SYNTH_CONTEXT } from '../scripts/destroy.js';
 
 // A real app gets its default compute from @aws-cdk-blocks/bb-lambda-compute (via
 // aws-cdk-blocks), which core's own tests can't depend on. Use an
@@ -762,6 +763,20 @@ describe('a stack name that starts with "aws" is an error at synth', () => {
 		const parent = new cdk.Stack(new cdk.App(), 'aws-existing-stack');
 		await makeBackend(parent, 'Blocks', factoryBackendPath);
 		assertRefused(parent, 'aws-existing-stack', 'aws-existing-stack-Blocks');
+	});
+
+	test('the synth of `npm run destroy` gets a warning instead, and other errors stay errors', async () => {
+		const context = Object.fromEntries(
+			DESTROY_SYNTH_CONTEXT.filter((arg) => arg !== '--context').map((arg) => arg.split('=')),
+		);
+		const stack = await makeStack(new cdk.App({ context }), 'aws-shop-prod', factoryBackendPath);
+		cdk.Annotations.of(stack).addError('the app is wrong');
+		assert.deepStrictEqual(errorsOf(stack), ['the app is wrong']);
+		Annotations.fromStack(stack).hasWarning('*', Match.stringLikeRegexp("^Stack name 'aws-shop-prod' starts with 'aws'"));
+
+		// Reusing the frontend build alone does not make it a destroy.
+		const reuse = new cdk.App({ context: { reuseFrontendBuild: 'true' } });
+		assertRefused(await makeStack(reuse, 'aws-shop-prod', factoryBackendPath), 'aws-shop-prod');
 	});
 
 	test('a name that has "aws" after its first character has no error, and names the groups', async () => {
