@@ -273,6 +273,15 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     assert.equal(last.target, 'default');
   });
 
+  void it('gives every static route the server as fallback, except the hashed assets', () => {
+    scaffoldBuild(tmp, { prerendered: { 'sverdle/how-to-play.html': '<h1>how</h1>' } });
+    const m = sveltekitAdapter({ projectDir: tmp, skipBuild: true });
+    const fallback = Object.fromEntries(m.routes.map((r) => [r.pattern, r.fallback]));
+    assert.equal(fallback['/sverdle/*'], 'default');
+    assert.equal(fallback['/robots.txt'], 'default');
+    assert.equal(fallback['/_app/*'], undefined);
+  });
+
   void it('does NOT emit a static / route when root is not prerendered', () => {
     scaffoldBuild(tmp);
     const m = sveltekitAdapter({ projectDir: tmp, skipBuild: true });

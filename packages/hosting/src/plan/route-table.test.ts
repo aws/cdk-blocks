@@ -6,6 +6,8 @@ import { describe, it } from 'node:test';
 import type { DeployManifest, RouteBehavior } from '../manifest/types.js';
 import { buildRouteTable, coalesceRoutes, routeSpecificity, toTerseRows } from './route-table.js';
 
+const COMPUTE: DeployManifest['compute'] = { default: { type: 'handler', bundle: '/b', handler: 'index.handler', placement: 'regional' } };
+
 const manifestWith = (routes: RouteBehavior[], extra: Partial<DeployManifest> = {}): DeployManifest => ({
   version: 1,
   compute: {},
@@ -200,6 +202,45 @@ describe('buildRouteTable — coalescing, basePath, ordering', () => {
       entries.filter((e) => e.pattern === '/blog/featured/*'),
       [{ pattern: '/blog/featured/*', kind: 'static' }],
     );
+  });
+
+  it('keeps the server fallback of the merged routes, and only in a deploy with a server', () => {
+    const routes: RouteBehavior[] = [
+      { pattern: '/_nuxt/*', target: 'static' },
+      { pattern: '/blog/a', target: 'static', fallback: 'default' },
+      { pattern: '/blog/b', target: 'static', fallback: 'default' },
+      { pattern: '/*', target: 'default' },
+    ];
+    const table = (hasServer: boolean) => buildRouteTable({ manifest: manifestWith(routes, { compute: COMPUTE }), hasServer, hasImage: false });
+    assert.deepEqual(table(true), [
+      { pattern: '/_nuxt/*', kind: 'static' },
+      { pattern: '/blog/*', kind: 'static', fallback: 'server' },
+    ]);
+    assert.deepEqual(toTerseRows(table(true)), [['/_nuxt/*', 's'], ['/blog/*', 'f']]);
+    assert.ok(table(false).every((e) => e.fallback === undefined));
+  });
+
+  it('gives a static route the server only when its fallback names the server compute', () => {
+    const fallbackOf = (fallback: string, compute: string[]) => {
+      const manifest = manifestWith([{ pattern: '/docs/*', target: 'static', fallback }]);
+      manifest.compute = Object.fromEntries(compute.map((name) => [name, COMPUTE.default]));
+      return buildRouteTable({ manifest, hasServer: true, hasImage: false })[0].fallback;
+    };
+    assert.equal(fallbackOf('default', ['default', 'fnApi']), 'server');
+    assert.equal(fallbackOf('server', ['server']), 'server');
+    for (const name of ['fnApi', 's3', 'typo']) assert.equal(fallbackOf(name, ['default', 'fnApi']), undefined, name);
+    assert.equal(fallbackOf('server', ['default', 'server']), undefined, '`default` answers server requests');
+  });
+
+  it('merges the pages with a fallback next to a folder without one, which still matches first', () => {
+    const routes: RouteBehavior[] = [
+      { pattern: '/docs/_assets/*', target: 'static' },
+      ...Array.from({ length: 300 }, (_, i) => ({ pattern: `/docs/post-${i}/*`, target: 'static', fallback: 'default' })),
+      { pattern: '/*', target: 'default' },
+    ];
+    const rows = (isrActive: boolean) => toTerseRows(buildRouteTable({ manifest: manifestWith(routes, { compute: COMPUTE }), hasServer: true, hasImage: false, isrActive }));
+    assert.deepEqual(rows(false), [['/docs/_assets/*', 's'], ['/docs/*', 'f']]);
+    assert.deepEqual(rows(true), [['/docs/_assets/*', 's'], ['/docs/*', 'c']]);
   });
 
   it('without ISR, the same Nitro shape collapses to a single static /blog/* row', () => {

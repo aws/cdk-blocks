@@ -1796,6 +1796,9 @@ const buildRoutes = (
     // `assets/`) and user-supplied ones (anything dropped into
     // `public/`, e.g. `public/img/`, `public/fonts/`).
     //
+    // The server `fallback` answers a page or API route it renders in the same
+    // folder. `_nuxt/` has none: a missing hashed file is a 404.
+    //
     // Exception: a folder that an ISR/SWR rule names (`public/blog/` under
     // `/blog/**`) does NOT get a blanket `/<name>/*` static row. Every front
     // door takes the first match, so that row would send every page under the
@@ -1812,7 +1815,7 @@ const buildRoutes = (
       const pattern = entry.isDirectory()
         ? `/${entry.name}/*`
         : `/${encodeNames ? entry.name.replaceAll('%', '%25') : entry.name}`;
-      addRoute({ pattern, target: 'static' });
+      addRoute({ pattern, target: 'static', ...(entry.name === '_nuxt' ? {} : { fallback: 'default' }) });
     }
 
     // Walk for prerendered HTML pages and emit BOTH the bare route and its
@@ -1840,8 +1843,8 @@ const buildRoutes = (
       // into one server wildcard and render through the ISR cache, which keeps
       // the table small for a large site.
       const exact = isUnderIsr(urlPath) && isExplicitPrerender(urlPath);
-      addRoute({ pattern: urlPath, target: 'static', ...(exact ? { exact } : {}) });
-      addRoute({ pattern: `${urlPath}/*`, target: 'static', ...(exact ? { exact } : {}) });
+      addRoute({ pattern: urlPath, target: 'static', fallback: 'default', ...(exact ? { exact } : {}) });
+      addRoute({ pattern: `${urlPath}/*`, target: 'static', fallback: 'default', ...(exact ? { exact } : {}) });
     }
   }
 
@@ -1857,13 +1860,13 @@ const buildRoutes = (
       const exact = isUnderIsr(ruleLiteralPrefix(routePattern) || '/');
       const flag = exact ? { exact } : {};
       if (normalized.endsWith('/*')) {
-        addRoute({ pattern: normalized, target: 'static', ...flag });
+        addRoute({ pattern: normalized, target: 'static', fallback: 'default', ...flag });
       } else {
-        addRoute({ pattern: normalized, target: 'static', ...flag });
+        addRoute({ pattern: normalized, target: 'static', fallback: 'default', ...flag });
         // The root's subtree is the whole site, so `/` gets no subtree row; its
         // payload is a top-level public file with a row of its own.
         if (normalized !== '/') {
-          addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+          addRoute({ pattern: `${normalized}/*`, target: 'static', fallback: 'default', ...flag });
         }
       }
     }
@@ -1905,11 +1908,11 @@ const addIsrFolderAssets = (
       const childUrl = `${url}/${entry.name}`;
       if (entry.isFile()) {
         if (entry.name.endsWith('.html')) continue;
-        addRoute({ pattern: childUrl, target: 'static', exact: true });
+        addRoute({ pattern: childUrl, target: 'static', fallback: 'default', exact: true });
         rows++;
       } else if (entry.isDirectory()) {
         if (walkHtmlFiles(abs).length === 0) {
-          addRoute({ pattern: `${childUrl}/*`, target: 'static', exact: true });
+          addRoute({ pattern: `${childUrl}/*`, target: 'static', fallback: 'default', exact: true });
           rows++;
         } else if (!fs.existsSync(path.join(abs, 'index.html'))) {
           walk(abs, childUrl);

@@ -98,6 +98,7 @@ void describe('nextjsAdapter', () => {
       },
       behaviors: [
         { pattern: '/_next/static/*', origin: 's3' },
+        { pattern: '/docs/*', origin: 's3' },
         { pattern: '/*', origin: 'default' },
       ],
       additionalProps: {},
@@ -125,6 +126,9 @@ void describe('nextjsAdapter', () => {
     );
     assert.ok(staticRoute);
     assert.strictEqual(staticRoute!.target, 's3');
+    assert.strictEqual(staticRoute!.fallback, undefined);
+    // A `public/docs/` folder can share its URLs with app routes.
+    assert.strictEqual(manifest.routes.find((r) => r.pattern === '/docs/*')?.fallback, 'default');
 
     const catchAllRoute = manifest.routes.find((r) => r.pattern === '/*');
     assert.ok(catchAllRoute);

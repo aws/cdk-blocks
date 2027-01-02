@@ -227,6 +227,53 @@ over plain HTTP.
 - A Lambda@Edge compute behind any other door fails synth with
   `EdgeRouteNeedsCloudFrontDoorError`.
 
+### Folders with both files and server routes
+
+In an app with a server, one URL folder can hold prerendered pages or public
+files and also pages or API routes the server renders: a prerendered
+`/blog` with an on-demand `/blog/[slug]`, or `public/docs/` next to
+`/docs/[slug]`. On every built-in door, a `GET` or `HEAD` for a file of the
+build comes from S3, one without an extension (`/docs/LICENSE`) included, and
+everything else in the folder reaches the server: a
+URL without a file, and every other method, so a form can post to a
+prerendered page's URL. A missing file in such a folder therefore starts the
+server, which answers with its own 404. The framework's folders of hashed
+assets (`_astro`, `_app`, `_nuxt`, `_next`) never reach the server.
+
+| Door | How it tells a file from a server route |
+|---|---|
+| CloudFront | The deploy writes a list of these folders' files to the CloudFront KeyValueStore. Each request to such a folder adds one KeyValueStore read (two for a visitor pinned to the previous build), which AWS bills per read. |
+| Stacked | The edge has a list and a KeyValueStore of its own, with one read per request to such a folder. Without a file, the edge forwards the request to the ALB, whose asset proxy handles it as in the row below: a server response takes up to two S3 reads and two function calls on top of the edge's read, is buffered, and fails above about 750 KB. |
+| ALB, API Gateway | The asset proxy looks in S3 and, when there is no file, invokes the server function. A server response takes two function calls and is buffered. That holds with `api: 'rest'` too, whose other server routes stream: inside such a folder an answer over about 4.5 MB (6 MB base64-encoded) fails with a 502, and about 750 KB is the limit behind the ALB. The proxy calls the server once and does not retry. |
+
+- **At most 12,500 files are listed**, over all these folders together. Above that, the folders
+  with the most files stay on S3 only, and a server route in them answers 404.
+  Synth names them (`@aws-cdk-blocks/hosting:SharedFolderStaticOnly`). On the
+  stacked door the same happens when the app's redirects leave no room in the
+  edge function; its static routes beyond the behavior budget go through the
+  ALB router, which has no such limit. Move the server routes, or the files, to another folder. The
+  ALB and API Gateway doors have no list and no such limit.
+- **When the edge can't read the list**, it sends the folder to S3: files keep
+  working, and a server route in the folder answers 404 until it can.
+- **Skew protection.** A file is looked up in the list of the build that would
+  serve it, so a visitor pinned to the previous build isn't sent to a file that
+  only the new build has. The lists of the current and the previous build are
+  kept, also when the same build is deployed again. A visitor pinned to an older one keeps that build's files, but a URL
+  with a file extension that the server renders in such a folder
+  (`/blog/a/__data.json`) answers 404 until their next page load. Pages always
+  come from the current build.
+- **`apple-app-site-association`** is uploaded as `application/json` in an app
+  with a server. Any other file without an extension gets S3's default type,
+  `binary/octet-stream`.
+- **Nitro's `node-server` preset with a precompressed file only.** When such a
+  folder has `data.csv.gz` but no `data.csv`, a request for `data.csv` can break
+  the connection instead of answering 404.
+- **A custom adapter** marks a static route of its manifest with
+  `fallback: 'default'` to get this (`'server'` when the manifest's server
+  compute has that name and there is no `default`). Without it, a missing file
+  is a 404. Another compute can't be the fallback: its name is ignored, with the
+  synth warning `@aws-cdk-blocks/hosting:RouteFallbackNotServer`.
+
 ### Streaming and buffered servers
 
 A streaming server handler (Next.js through OpenNext, or Nitro's `aws-lambda`
@@ -629,16 +676,21 @@ file is capped by that response's limit:
 
 | Door | Limit on the base64-encoded response | Largest file, about |
 |---|---|---|
-| ALB (Lambda target) | 1 MB | 750 KB (a compressible file: 750 KB gzipped) |
+| ALB (Lambda target) | 1 MB | 780 KB (a compressible file: 780 KB gzipped) |
 | API Gateway (Lambda proxy integration) | 6 MB (Lambda's response limit, below API Gateway's 10 MB payload limit) | 4.5 MB |
 
 The limit applies to the bytes a response carries. A byte range is shortened
 to what fits (about 704 KiB on ALB, 4.4 MiB on API Gateway), so media and
-ranged downloads of a larger file work; a request for the whole file still
-fails. Synth lists every build asset over the limit
-(`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`). Serve large files from the
-CloudFront door or the stacked door (static files come straight from S3), or
-from a file bucket. The same limits bind everything else these doors carry:
+ranged downloads of a larger file work. A `GET` or `HEAD` for more than fits
+gets a `500` that says the file is too large, and the asset proxy logs the
+request path. So behind the ALB and the HTTP API, a `HEAD` can't report the size of
+such a file; a request for `Range: bytes=0-0` does, in `Content-Range`. Behind
+the REST API, a `HEAD` that doesn't accept gzip still reports it. A compressible
+file that fits only gzipped gets the same `500` when the client doesn't accept
+gzip. Synth lists every build asset over the limit, and those that fit only
+gzipped (`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`). Serve large files
+from the CloudFront door or the stacked door (static files come straight from
+S3), or from a file bucket. The same limits bind everything else these doors carry:
 
 - ALB: a Lambda target's request body and response are each capped at 1 MB,
   for server-rendered pages and API calls alike. The API forwarder returns text
@@ -770,8 +822,10 @@ Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpFront
 `{ kind: 'stacked', edge: 'cloudfront', router: 'alb' }` puts a CloudFront edge
 (TLS, cache, security headers, your edge web ACL) in front of the ALB router.
 
-- **Static routes come from S3.** The edge serves the app's static routes
-  from the private assets bucket (origin access control); only the API and
+- **Static routes come from S3.** The edge serves the files under the app's
+  static routes from the private assets bucket (origin access control; see
+  [Folders with both files and server routes](#folders-with-both-files-and-server-routes));
+  only the API and
   the dynamic routes (server rendering, image optimization) go to the ALB.
   The static routes include the files the framework copies from its public
   folder (`robots.txt`, favicons, downloads), so they are cached at the edge

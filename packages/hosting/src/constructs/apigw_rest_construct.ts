@@ -78,7 +78,7 @@ import {
 	hasInnerWildcard,
 } from './apigw_routes.js';
 import { warnInexpressibleRoutes, warnUnroutedRedirects } from './apigw_construct.js';
-import { assetProxyEnvironment } from './asset_proxy_core.js';
+import { assetProxyEnvironment, assetProxyTimeout, grantServerRelay } from './asset_proxy_core.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 import { requireTls12OnRegionalRestApi } from './rest_api_tls.js';
 
@@ -157,13 +157,15 @@ export class ApiGatewayRestConstruct extends Construct {
 					redirects: plan.routes.redirects,
 					headers: plan.routes.headers,
 					errorPages: props.errorPages,
+					staticRoutes: serverFn ? plan.routes.entries : undefined,
 				}),
 			),
-			timeout: Duration.seconds(15),
+			timeout: assetProxyTimeout(serverFn, plan.routes.entries),
 			memorySize: 256,
 			environment: assetProxyEnvironment({ bucket, prefix: `builds/${buildId}` }),
 		});
 		bucket.grantRead(assetProxy);
+		grantServerRelay(assetProxy, serverFn, plan.routes.entries);
 		this.assetProxy = assetProxy;
 
 		// REGIONAL: no CloudFront in front, so no edge-optimized double proxy.

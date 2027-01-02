@@ -789,9 +789,9 @@ void describe('generated functions — CloudFront function-size limit', () => {
   // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-functions-restrictions.html
   const LIMIT = 10_000;
 
-  for (const imageAcceptKey of [false, true]) {
-    void it(`viewer-request function (imageAcceptKey: ${imageAcceptKey}) stays under the CloudFront code-size limit`, () => {
-      const bytes = Buffer.byteLength(generateKvsRouterRequestCode({ imageAcceptKey }), 'utf8');
+  for (const [imageAcceptKey, serverFallback] of [[false, false], [true, false], [true, true]]) {
+    void it(`viewer-request function (imageAcceptKey: ${imageAcceptKey}, serverFallback: ${serverFallback}) stays under the CloudFront code-size limit`, () => {
+      const bytes = Buffer.byteLength(generateKvsRouterRequestCode({ imageAcceptKey, serverFallback }), 'utf8');
       assert.ok(
         bytes < LIMIT,
         `viewer-request function is ${bytes} B; must stay under the CloudFront code-size limit (${LIMIT} B)`,

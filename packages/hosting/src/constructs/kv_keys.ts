@@ -11,6 +11,7 @@ import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { Provider } from 'aws-cdk-lib/custom-resources';
 import type { IKeyValueStore } from 'aws-cdk-lib/aws-cloudfront';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
+import { FILE_LIST_KEY_PREFIX } from './kv_file_list.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 import { keepProviderLogGroupsOwned } from './owned_log_group.js';
 
@@ -39,8 +40,9 @@ export type KvKeysProps = {
    * handler tags the OUTGOING build's objects as superseded so the
    * `DeleteOldBuilds` S3 lifecycle rule can expire them without ever touching
    * the live build (#480). The handler is granted list + tag (never delete).
+   * Omit it to leave the outgoing build's objects untagged.
    */
-  bucket: IBucket;
+  bucket?: IBucket;
   /**
    * Desired key→value map. The custom resource diffs this against the
    * previously deployed entries (empty on Create) and applies the minimal set
@@ -90,7 +92,7 @@ export class KvKeys extends Construct {
     // (DescribeKeyValueStore) and writes the route-table diff in batches
     // (UpdateKeys) — the only two actions it calls. Previous state is read from
     // this custom resource's CloudFormation properties, not from the store, so
-    // no key-read (ListKeys/GetKey) or single-key write (PutKey/DeleteKey) is used.
+    // no key-read (GetKey) or single-key write (PutKey/DeleteKey) is used.
     handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: [
@@ -101,6 +103,17 @@ export class KvKeys extends Construct {
       }),
     );
 
+    // The lists of the builds before the outgoing one are found in the store
+    // (see `pruneFileLists`).
+    if (Object.keys(props.entries).some((key) => key.startsWith(FILE_LIST_KEY_PREFIX))) {
+      handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['cloudfront-keyvaluestore:ListKeys'],
+          resources: [props.store.keyValueStoreArn],
+        }),
+      );
+    }
+
     // #480: supersede-tagging of the OUTGOING build at cutover, plus clearing
     // the build-state tag on the INCOMING build. Least privilege: the handler
     // may LIST and TAG/UNTAG objects under `builds/*` only — it is deliberately
@@ -108,19 +121,21 @@ export class KvKeys extends Construct {
     // never objects). Actual expiry is done by the S3 `DeleteOldBuilds`
     // lifecycle rule, so a bug in the handler can never delete the live build;
     // worst case an old build lingers untagged.
-    handler.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['s3:ListBucket'],
-        resources: [props.bucket.bucketArn],
-        conditions: { StringLike: { 's3:prefix': ['builds/*'] } },
-      }),
-    );
-    handler.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['s3:PutObjectTagging', 's3:DeleteObjectTagging'],
-        resources: [`${props.bucket.bucketArn}/builds/*`],
-      }),
-    );
+    if (props.bucket) {
+      handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['s3:ListBucket'],
+          resources: [props.bucket.bucketArn],
+          conditions: { StringLike: { 's3:prefix': ['builds/*'] } },
+        }),
+      );
+      handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['s3:PutObjectTagging', 's3:DeleteObjectTagging'],
+          resources: [`${props.bucket.bucketArn}/builds/*`],
+        }),
+      );
+    }
 
     const provider = new Provider(this, 'Provider', {
       onEventHandler: handler,
@@ -133,7 +148,7 @@ export class KvKeys extends Construct {
       serviceToken: provider.serviceToken,
       properties: {
         KvsArn: props.store.keyValueStoreArn,
-        BucketName: props.bucket.bucketName,
+        ...(props.bucket ? { BucketName: props.bucket.bucketName } : {}),
         // Stringify so CloudFormation sees a single property that changes
         // whenever any entry changes (triggers Update → diff → UpdateKeys).
         Entries: JSON.stringify(props.entries),

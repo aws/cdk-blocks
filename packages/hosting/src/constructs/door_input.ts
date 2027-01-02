@@ -160,7 +160,7 @@ export function buildDoorInput(params: BuildDoorInputParams): DoorInput {
   const routes: DoorRoute[] = [];
   for (const entry of plan.routes.entries) {
     const origin = originFor[entry.kind];
-    if (origin) routes.push({ pattern: entry.pattern, origin });
+    if (origin) routes.push({ pattern: entry.pattern, origin, ...(entry.fallback && server ? { fallback: server } : {}) });
   }
 
   const features = toDoorFeatures(params);

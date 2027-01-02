@@ -16,9 +16,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { App, Stack } from 'aws-cdk-lib';
+import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import { Annotations, Match } from 'aws-cdk-lib/assertions';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
+import { listFiles } from './proxy_limits.js';
 
 const API_URL = 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/cdk-blocks/api';
 const WARNING = '@aws-cdk-blocks/hosting:AssetExceedsProxyLimit';
@@ -90,11 +92,22 @@ describe('a build asset too large for the Lambda asset proxy is reported at synt
     assert.match(found[0], /1 MB/);
   });
 
-  it('measures a compressible file gzipped (as the proxy serves it), a binary one as is', () => {
+  it('lists a compressible file that fits only gzipped apart from the files that never fit', () => {
     const found = warnings(spa(), { kind: 'alb' });
     assert.equal(found.length, 1);
-    assert.doesNotMatch(found[0], /bundle\.js/);
-    assert.match(found[0], /\/assets\/hero\.png/);
+    const [never, gzipOnly] = found[0].split('fit only gzipped');
+    assert.match(never, /\/assets\/hero\.png/);
+    assert.doesNotMatch(never, /bundle\.js/);
+    assert.match(gzipOnly, /\/assets\/bundle\.js/);
+    assert.doesNotMatch(gzipOnly, /hero\.png|vendor\.js/);
+  });
+
+  it('warns when the only file over the limit fits gzipped', () => {
+    for (const file of ['assets/vendor.js', 'assets/hero.png', 'downloads/manual.pdf']) fs.rmSync(path.join(tmpDir, file));
+    const found = warnings(spa(), { kind: 'alb' });
+    assert.equal(found.length, 1);
+    assert.match(found[0], /1 build asset\(s\) fit only gzipped.*\/assets\/bundle\.js/);
+    assert.doesNotMatch(found[0], /too large to be sent whole/);
   });
 
   it('API Gateway: uses its own (Lambda 6 MB) limit', () => {
@@ -114,5 +127,47 @@ describe('a build asset too large for the Lambda asset proxy is reported at synt
 
   it('CloudFront: no warning (S3 serves the files directly)', () => {
     assert.deepEqual(warnings(spa(), undefined), []);
+  });
+});
+
+describe('listFiles', () => {
+  it('lists the files of the uploaded asset: links are followed, a broken one and a cycle are not', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-links-'));
+    try {
+      const write = (file: string) => {
+        fs.mkdirSync(path.dirname(path.join(tmp, file)), { recursive: true });
+        fs.writeFileSync(path.join(tmp, file), 'four');
+      };
+      write('site/docs/real.txt');
+      write('shared/logo.txt');
+      write('shared/manuals/m.txt');
+      const link = (target: string, file: string) => fs.symlinkSync(target, path.join(tmp, 'site', file));
+      link('../../shared/logo.txt', 'docs/logo.txt');
+      link('../../shared/manuals', 'docs/manuals');
+      link('docs/real.txt', 'inside.txt');
+      link('docs', 'docs-link');
+      link('../nowhere', 'broken.txt');
+      link('.', 'docs/loop');
+      const files = listFiles(path.join(tmp, 'site'));
+      assert.deepEqual(files.map(([file]) => file).sort(), [
+        '/docs-link/logo.txt',
+        '/docs-link/manuals/m.txt',
+        '/docs-link/real.txt',
+        '/docs/logo.txt',
+        '/docs/manuals/m.txt',
+        '/docs/real.txt',
+        '/inside.txt',
+      ]);
+      assert.ok(files.every(([, bytes]) => bytes === 4));
+
+      const app = new App({ outdir: path.join(tmp, 'out') });
+      const asset = new Asset(new Stack(app, 'S'), 'A', { path: path.join(tmp, 'site') });
+      app.synth();
+      const staged = path.join(tmp, 'out', asset.assetPath);
+      for (const [file] of files) assert.ok(fs.statSync(path.join(staged, file)).isFile(), file);
+      assert.equal(fs.existsSync(path.join(staged, 'broken.txt')), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

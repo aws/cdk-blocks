@@ -77,7 +77,9 @@ import {
   generateEdgeBasePathStripCode,
   renderKvsEntries,
   routeSpecificity,
+  warnStaticOnly,
 } from './kvs_router.js';
+import { listFiles } from './proxy_limits.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { KvKeys } from './kv_keys.js';
 import { requireTls12OnRegionalRestApi } from './rest_api_tls.js';
@@ -1188,7 +1190,12 @@ export class CdnConstruct extends Construct {
       skewHostPrefix,
       edgeTargets,
     });
+    const serverFallback = plan.routes.entries.some((e) => e.fallback);
     const kvsEntries = renderKvsEntries(plan, {
+      files: serverFallback
+        ? listFiles(manifest.staticAssets.directory).map(([file]) => file)
+        : [],
+      onStaticOnly: (patterns) => warnStaticOnly(this, patterns, 'the build has too many files there for the edge to list'),
       // Tunable route-table budget (issue #8) — raise via quotas.maxRouteChunks
       // for a very large site after verifying edge-function compute headroom.
       maxChunksPerTable: props.quotas?.maxRouteChunks,
@@ -1201,7 +1208,7 @@ export class CdnConstruct extends Construct {
 
     // ---- Router functions (build-independent; routing data lives in KVS) ----
     const routerRequestFn = new CloudFrontFunction(this, 'KvsRouterRequest', {
-      code: FunctionCode.fromInline(generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept })),
+      code: FunctionCode.fromInline(generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept, serverFallback })),
       runtime: CLOUDFRONT_FUNCTION_RUNTIME,
       keyValueStore: routeStore,
       comment: 'KVS edge router: origin selection + build-id rewrite',

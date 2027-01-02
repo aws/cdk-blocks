@@ -1515,8 +1515,9 @@ void describe('nitroAdapter — a public folder under an ISR/SWR rule', () => {
 
   void it('a site-wide ISR rule (/**) keeps the blanket folder rows', () => {
     const manifest = build({ '/**': { isr: 60 } }, { 'blog/hero.png': 'png', '_nuxt/app.js': 'js' });
-    assert.ok(manifest.routes.some((r) => r.pattern === '/blog/*' && r.target === 'static'));
-    assert.ok(manifest.routes.some((r) => r.pattern === '/_nuxt/*' && r.target === 'static'));
+    // The server answers what is not a file, except under the hashed assets.
+    assert.ok(manifest.routes.some((r) => r.pattern === '/blog/*' && r.target === 'static' && r.fallback === 'default'));
+    assert.ok(manifest.routes.some((r) => r.pattern === '/_nuxt/*' && r.target === 'static' && !r.fallback));
   });
 
   void it('without an ISR rule the folder keeps its blanket static row', async () => {
@@ -1630,7 +1631,7 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
 
   void it("a rule on '/**' claims the catch-all as static", () => {
     const manifest = build({ '/**': { prerender: true } }, {});
-    assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static' }]);
+    assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static', fallback: 'default' }]);
   });
 });
 

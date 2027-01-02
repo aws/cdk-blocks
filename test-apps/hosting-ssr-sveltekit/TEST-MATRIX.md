@@ -17,6 +17,7 @@
 | SK1.3 | Hashed asset immutable from S3 | `GET /_app/immutable/<hash>.js` | 200, `cache-control: …immutable` (or max-age ≥ 5 digits), no compute marker | VR → S3 | `_app/immutable/*` is content-hashed; must cache forever and never hit Lambda. |
 | SK1.4 | Static file served from S3 | `GET /robots.txt` | 200, `content-type: text/plain` | VR → S3 | Files under `static/` upload as S3 objects and route to S3. |
 | SK1.5 | Catch-all hits SSR | `GET /some/unknown/deep/path` | SvelteKit 404 page rendered by the Lambda | API → Lambda | Catch-all `/* → default` terminates at compute. |
+| SK1.6 | On-demand sibling of a prerendered page | `GET /about/team` | 200, `{"topic":"team"}` | VR → API → Lambda | `/about/*` is a static route with a server fallback; the build has no file for this URL. |
 
 ### SK2 — Server endpoints & actions
 

@@ -54,7 +54,7 @@ import { type ApiGwCustomDomain, resolveApiGwDomain } from './apigw_domain.js';
 import { BLOCKS_PATH_PREFIXES, DEFAULT_API_PATHS, routableApiPaths } from './apigw_routes.js';
 import { warnNoEdgeCache, warnRulesNotApplied } from './proxy_rules.js';
 import type { OriginHandle } from './layer.js';
-import { assetProxyEnvironment } from './asset_proxy_core.js';
+import { assetProxyEnvironment, assetProxyTimeout, grantServerRelay } from './asset_proxy_core.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 
 export type AlbConstructProps = {
@@ -269,19 +269,25 @@ export class AlbConstruct extends Construct {
           redirects: plan.routes.redirects,
           headers: plan.routes.headers,
           errorPages: props.errorPages,
+          staticRoutes: serverFn ? plan.routes.entries : undefined,
         }),
       ),
-      timeout: Duration.seconds(15),
+      timeout: assetProxyTimeout(serverFn, plan.routes.entries),
       memorySize: 256,
       environment: assetProxyEnvironment({ bucket, prefix: `builds/${buildId}` }),
     });
     bucket.grantRead(assetProxy);
+    grantServerRelay(assetProxy, serverFn, plan.routes.entries);
     this.assetProxy = assetProxy;
 
     // ── Target groups (Lambda targets; health checks off — Lambda TGs are healthy) ──
     const staticTg = new elbv2.ApplicationTargetGroup(this, 'StaticTg', {
       targets: [new targets.LambdaTarget(assetProxy)],
       healthCheck: { enabled: false },
+      // It relays the server's responses, several `Set-Cookie` included (see `serverTg`).
+      ...(serverFn && plan.routes.entries.some((r) => r.fallback)
+        ? { targetType: elbv2.TargetType.LAMBDA, multiValueHeadersEnabled: true }
+        : {}),
     });
     // The server answers with multi-value headers so several `Set-Cookie`
     // headers survive (a Lambda Web Adapter server reads and answers both
