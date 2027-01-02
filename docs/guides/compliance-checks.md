@@ -20,7 +20,13 @@ It runs on every synth, so an error finding stops `npm run deploy` and `npm run 
 
 CDK Blocks adds some resources during synthesis, after `index.cdk.ts` has run. An example is `ApiFrontDoor`, the CloudFront distribution of `apiFrontDoor: 'cloudfront'`. cdk-nag checks these too. So does a CDK Aspect of your own that you add with `cdk.Aspects.of(app)`.
 
-A tool that reads CloudFormation templates finds them in `cdk.out/*.template.json` (production) and `.cdk-blocks-sandbox/cdk.out/*.template.json` (sandbox).
+When you run `npx cdk synth` directly, the CloudFormation templates are in `cdk.out/*.template.json` by default, even with `--context sandboxMode=true`. To keep the sandbox check in a separate directory, set `--output` explicitly:
+
+```sh
+npx cdk synth --context sandboxMode=true --output .cdk-blocks-sandbox/compliance.out
+```
+
+Point your template scanner at `.cdk-blocks-sandbox/compliance.out/*.template.json` for that command. In contrast, `npm run sandbox:deploy` uses `.cdk-blocks-sandbox/cdk.out/*.template.json` by default.
 
 ## Acknowledge a finding
 
