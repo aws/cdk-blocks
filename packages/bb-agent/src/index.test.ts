@@ -8741,3 +8741,43 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 		assert.strictEqual(received.length, 1);
 	});
 });
+
+describe('the implicit canned fallback for local dev', () => {
+	/** Every line the default logger writes to stderr (its `error` stream) while `run` runs. */
+	async function stderrLines(t: TestContext, run: () => Promise<void>): Promise<string[]> {
+		const lines: string[] = [];
+		const write = process.stderr.write.bind(process.stderr);
+		t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array, ...rest: unknown[]) => {
+			lines.push(String(chunk));
+			return (write as (c: string | Uint8Array, ...r: unknown[]) => boolean)(chunk, ...rest);
+		});
+		try {
+			await run();
+		} finally {
+			t.mock.restoreAll();
+		}
+		return lines;
+	}
+
+	test('says so at the default log level when no configured local model is reachable, once while it lasts', async (t) => {
+		const unreachable: ModelConfig = { provider: 'openai-api', modelId: 'llama3.1:8b', endpoint: 'http://127.0.0.1:1/v1', apiKey: 'ollama' };
+		const agent = new Agent(new Scope('test-canned-fallback-log'), 'a', { systemPrompt: 's', inferenceOnly: true, model: { local: unreachable } });
+		const texts: string[] = [];
+		const lines = await stderrLines(t, async () => {
+			for (let i = 0; i < 2; i++) texts.push((await (await agent.stream('What is 2+2?', { userId: 'u' })).complete()).text ?? '');
+		});
+		assert.ok(texts.every((text) => text.includes('canned')), 'the canned provider answered');
+		const fallback = lines.filter((line) => /canned/i.test(line));
+		assert.strictEqual(fallback.length, 1, `expected one message about the canned fallback, got: ${JSON.stringify(lines)}`);
+		assert.match(fallback[0]!, /llama3\.1:8b/, 'the message names the skipped model');
+		assert.match(fallback[0]!, /"level":"error"/);
+	});
+
+	test('logs nothing when the canned provider is the only model (no model.local)', async (t) => {
+		const agent = new Agent(new Scope('test-canned-only-log'), 'a', { systemPrompt: 's', inferenceOnly: true });
+		const lines = await stderrLines(t, async () => {
+			await (await agent.stream('hi', { userId: 'u' })).complete();
+		});
+		assert.deepStrictEqual(lines.filter((line) => /canned/i.test(line)), []);
+	});
+});

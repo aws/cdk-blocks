@@ -6,7 +6,7 @@ AI agent with streaming, tool calling, and conversation persistence. Powered by 
 
 **When to use:** Conversational AI experiences — chatbots, copilots, data extraction, or any LLM-powered feature.
 
-**Requires:** `zod` ^4.0.0 as a peer dependency. Tool parameters use Zod schemas for validation. If you see `ZodType missing properties` errors, check your zod version.
+**Requires:** `zod` ^4.0.0 in your app. Tool parameters use Zod schemas for validation. This package depends on `zod` ^4 itself (it is a regular dependency, not a peer dependency), so npm doesn't warn when your app uses zod 3; import `z` from a zod 4 install. If you see `ZodType missing properties` errors, check your zod version (`npm ls zod`).
 
 > Design & mock parity details: [DESIGN.md](./DESIGN.md) · Model presets, guardrails and Bedrock access: [MODELS.md](./MODELS.md)
 
@@ -258,6 +258,8 @@ model: {
   ],
 }
 ```
+
+When no `model.local` candidate passes its health check (the model server isn't running, a wrong port or key), the implicit canned provider answers and the agent logs one `error` line naming the models it tried, so the default logger shows why the answers are canned. It logs again only after a turn has reached a real model in between.
 
 [MODELS.md](./MODELS.md) covers the rest of model setup:
 

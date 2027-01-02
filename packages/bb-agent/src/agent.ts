@@ -87,6 +87,13 @@ const TOOL_CONTEXT_KEY = '__bbAgentToolContext';
  * that legitimately take more steps are expected to raise the value (or set it
  * to `false`) deliberately.
  */
+/**
+ * @internal The canned provider the local Agent appends to `model.local` as its last candidate, so local
+ * dev answers without a model server. Compared by identity: a `{ provider: 'canned' }` the app lists
+ * itself is not this one.
+ */
+export const IMPLICIT_CANNED_FALLBACK: ModelConfig = { provider: 'canned' };
+
 const DEFAULT_MAX_LLM_CALLS = 20;
 const DEFAULT_MAX_TOOL_ITERATIONS = 20;
 
@@ -337,6 +344,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	private modelConfig: ModelConfig | ModelConfig[] | undefined;
 	/** The only configured model, a Bedrock one, passed its health check and no turn has failed on it since. */
 	private modelCheckPassed = false;
+	/**
+	 * Whether the last turn fell back to the canned provider the local Agent appends to `model.local`
+	 * ({@link IMPLICIT_CANNED_FALLBACK}). Logged when it starts, not on every turn while it lasts.
+	 */
+	private onImplicitCannedFallback = false;
 	/** Where to persist Strands agent state (snapshots). */
 	private snapshotStorage: SnapshotStorage;
 	/** Internal FileBucket for session storage. */
@@ -912,6 +924,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		}
 		if (!resolvedConfig && configs.length > 0) throw this.modelUnavailableError();
+		// The health-check warnings above don't print at the default `error` level, so without this a
+		// developer whose local model is down gets canned answers and no sign of why.
+		const implicitFallback = resolvedConfig === IMPLICIT_CANNED_FALLBACK && configs.length > 1;
+		if (implicitFallback && !this.onImplicitCannedFallback) {
+			const tried = configs.filter((c) => c !== IMPLICIT_CANNED_FALLBACK).map((c) => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
+			this.log.error(`No model in model.local passed its health check (tried: ${tried}), so the canned mock provider answers instead: no real model is called. Check that the model server is running and that its endpoint, modelId and apiKey are right; pass an AgentConfig.logger at level 'warn' to see why each check failed.`, { tried });
+		}
+		this.onImplicitCannedFallback = implicitFallback;
 		const model = await createStrandsModel(resolvedConfig, this.log, cannedHints, this.buildUserAgentChain());
 
 		// SessionManager restores/saves agent state across invocations.
