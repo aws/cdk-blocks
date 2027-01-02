@@ -211,9 +211,14 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		if (statSync(filePath, { throwIfNoEntry: false })?.isDirectory()) {
 			throw validationFailed('The local mock cannot store this key: it has a folder where the file would go. S3 can.');
 		}
+		const sidecar = this.prepareMetaPath(path);
 
 		let versionId: string | undefined;
 		if (this.versioned) {
+			// The .json suffix can make a valid content filename too long. Check before changing history.
+			if (statSync(sidecar, { throwIfNoEntry: false })?.isDirectory()) {
+				throw validationFailed('The local mock cannot store this key because a folder occupies its metadata path.');
+			}
 			const versionsDir = versionsDirFor(this.dataDir, path);
 			mkdirSync(versionsDir, { recursive: true });
 			// An active delete marker stays in the history, ordered before the new version.
@@ -228,7 +233,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			writeFileSync(versionMetaPath(this.dataDir, path, versionId), JSON.stringify(meta));
 		}
 
-		this.writeMeta(path, meta);
+		writeFileSync(sidecar, JSON.stringify(meta));
 		writeFileSync(filePath, buf);
 
 		// Like an S3 notification, the handler runs after the write, not inside it:
@@ -329,7 +334,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 					mkdirSync(dirname(filePath), { recursive: true });
 					copyFileSync(source, filePath);
 					utimesSync(filePath, stat.atime, stat.mtime);
-					this.writeMeta(path, this.readVersionMeta(path, next.versionId));
+					writeFileSync(this.prepareMetaPath(path), JSON.stringify(this.readVersionMeta(path, next.versionId)));
 				} else {
 					rmSync(contentPath(this.dataDir, path), { force: true });
 					rmSync(metaPath(this.dataDir, path), { force: true });
@@ -693,10 +698,10 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		assertContainedPath(contentRoot(this.dataDir), key);
 	}
 
-	private writeMeta(path: string, meta: SidecarMeta): void {
+	private prepareMetaPath(path: string): string {
 		const mPath = metaPath(this.dataDir, path);
 		mkdirSync(dirname(mPath), { recursive: true });
-		writeFileSync(mPath, JSON.stringify(meta));
+		return mPath;
 	}
 
 	private readMeta(path: string): SidecarMeta {

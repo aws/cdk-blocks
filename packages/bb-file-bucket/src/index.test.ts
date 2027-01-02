@@ -245,6 +245,26 @@ test('versioned: put creates versions', async () => {
 	assert.strictEqual(versions[1].isCurrent, false);
 });
 
+test('versioned: a rejected metadata write does not leave a readable version', async () => {
+	const bucket = new FileBucket(scope, 'metadata-conflict', { versioned: true });
+	// The metadata for "a" would be a file at the directory used by this sibling.
+	await bucket.put('a.json/child', 'sibling');
+	await assert.rejects(bucket.put('a', 'rejected'), { name: 'ValidationFailed' });
+	assert.strictEqual(await bucket.get('a'), null);
+	assert.deepStrictEqual(await bucket.listVersions('a'), []);
+	assert.strictEqual((await bucket.get('a.json/child'))?.body.toString(), 'sibling');
+});
+
+test('versioned: a metadata parent conflict leaves version history empty', async () => {
+	const bucket = new FileBucket(scope, 'metadata-parent', { versioned: true });
+	await bucket.put('a', 'original', { metadata: { tag: 'control' } });
+	await assert.rejects(bucket.put('a.json/child', 'rejected'));
+	assert.deepStrictEqual(await bucket.listVersions('a.json/child'), []);
+	const original = await bucket.get('a');
+	assert.strictEqual(original?.body.toString(), 'original');
+	assert.deepStrictEqual(original?.metadata, { tag: 'control' });
+});
+
 test('versioned: get returns latest by default', async () => {
 	const bucket = new FileBucket(scope, 'versioned', { versioned: true });
 	await bucket.put('file.txt', 'v1');
