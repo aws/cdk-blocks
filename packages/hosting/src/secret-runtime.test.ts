@@ -10,7 +10,17 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 // Loaded up front: secret-runtime.ts imports them lazily, which would eat into the loop bounds.
 import '@aws-sdk/client-secrets-manager';
 import '@aws-sdk/client-ssm';
-import { configEnvVarName, jsonFlagEnvVarName, secretEnvVarName } from './secret.js';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
+import { z } from 'zod';
+import {
+	type ConfigValue,
+	config,
+	configEnvVarName,
+	jsonFlagEnvVarName,
+	type ManagedValueOptions,
+	secret,
+	secretEnvVarName,
+} from './secret.js';
 import { _resetSecretCache, _setSecretFetcher, getConfig, getSecret } from './secret-runtime.js';
 
 void describe('getSecret() / getConfig() runtime resolvers', () => {
@@ -45,6 +55,122 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 		process.env.BADJSON = 'not json';
 		process.env[jsonFlagEnvVarName('config', 'BADJSON')] = '1';
 		await assert.rejects(getConfig('BADJSON'), /not valid JSON/);
+	});
+
+	void it('a marker with a schema is parsed, validated and typed without the JSON flag', async () => {
+		const flags = config('FLAGS', { schema: z.object({ at: z.coerce.date(), beta: z.boolean().default(false) }) });
+		process.env.FLAGS = '{"at":"2026-01-02T00:00:00Z"}';
+		const value = await getConfig(flags);
+		const at: Date = value.at;
+		const beta: boolean = value.beta;
+		assert.deepStrictEqual([at, beta], [new Date('2026-01-02T00:00:00Z'), false]);
+		// @ts-expect-error the schema has no such property
+		void value.missing;
+	});
+
+	void it('a marker without a schema returns the string', async () => {
+		process.env.STRIPE_KEY = '123';
+		const value: string = await getSecret(secret('STRIPE_KEY'));
+		assert.strictEqual(value, '123');
+	});
+
+	void it('rejects a marker of the other store at compile time, and accepts an unparameterized one', () => {
+		// Never called: only the types matter.
+		const typeOnly = async () => {
+			// @ts-expect-error a config() marker is not a secret
+			await getSecret(config('FLAGS'));
+			// @ts-expect-error a secret() marker is not a config value
+			await getConfig(secret('STRIPE_KEY'));
+			const loose: ConfigValue = config('FLAGS', { schema: z.object({ beta: z.boolean() }) });
+			const value: unknown = await getConfig(loose);
+			return value;
+		};
+		assert.ok(typeOnly);
+	});
+
+	void it('types a marker as something other than a string only when a schema is passed', () => {
+		// Never called: only the types matter.
+		const typeOnly = async (
+			options: { schema?: StandardSchemaV1<unknown, Date> },
+			widened: ManagedValueOptions,
+			maybe: { schema: StandardSchemaV1<unknown, Date> } | undefined,
+		) => {
+			// @ts-expect-error a type argument is not a schema
+			config<Date>('X');
+			// @ts-expect-error a type argument is not a schema
+			secret<Date>('X');
+			// @ts-expect-error a type argument does not stand in for the options
+			config<{ schema: StandardSchemaV1<unknown, Date> }>('X');
+			// @ts-expect-error a type argument does not stand in for the options
+			secret<{ schema: StandardSchemaV1<unknown, Date> }>('X');
+			// @ts-expect-error no schema, so the value is a string
+			const annotated: ConfigValue<Date> = config('X');
+			// @ts-expect-error the schema can be absent, so the value can be a string
+			const onlyDate: Date = await getConfig(config('X', options));
+			const either: Date | string = await getSecret(secret('X', options));
+			// @ts-expect-error the options can be absent, so the value can be a string
+			const maybeConfig: Date = await getConfig(config('X', maybe));
+			// @ts-expect-error the options can be absent, so the value can be a string
+			const maybeSecret: Date = await getSecret(secret('X', maybe));
+			const maybeEither: Date | string = await getConfig(config('X', maybe));
+			// @ts-expect-error the options can hold a schema of any type
+			const onlyString: string = await getConfig(config('X', widened));
+			const omitted: string = await getConfig(config('X', undefined));
+			const inline: Date = await getConfig(config('X', { schema: z.coerce.date() }));
+			return [annotated, onlyDate, either, maybeConfig, maybeSecret, maybeEither, onlyString, omitted, inline];
+		};
+		assert.ok(typeOnly);
+	});
+
+	void it('reports a config schema mismatch, and never quotes a secret', async () => {
+		const quoting = z.string().refine(() => false, { error: (issue) => `received ${issue.input}` });
+		process.env.MODE = '"open"';
+		process.env.TOKEN = '"s3cr3t"';
+		await assert.rejects(
+			getConfig(config('MODE', { schema: quoting })),
+			/getConfig\("MODE"\): the stored value does not match its schema: received open\./,
+		);
+		await assert.rejects(getSecret(secret('TOKEN', { schema: quoting })), (err: Error) => {
+			assert.strictEqual(
+				err.message,
+				'[hosting] getSecret("TOKEN"): the stored value does not match its schema.',
+			);
+			assert.strictEqual(err.cause, undefined);
+			return true;
+		});
+	});
+
+	void it('hides what a secret schema throws, sync or async, and passes on what a config schema throws', async () => {
+		process.env.TOKEN = '"s3cr3t"';
+		const throwing = z.string().refine((value) => {
+			throw new Error(value);
+		});
+		// Not a zod async transform: zod itself also leaves an unhandled rejection for that one.
+		const rejecting: StandardSchemaV1<unknown, string> = {
+			'~standard': { version: 1, vendor: 'test', validate: (value) => Promise.reject(new Error(String(value))) },
+		};
+		for (const schema of [throwing, rejecting]) {
+			await assert.rejects(getSecret(secret('TOKEN', { schema })), (err: Error) => {
+				assert.strictEqual(err.message, '[hosting] getSecret("TOKEN"): its schema threw an error.');
+				assert.strictEqual(err.cause, undefined);
+				assert.ok(!String(err.stack).includes('s3cr3t'));
+				return true;
+			});
+			await assert.rejects(getConfig(config('TOKEN', { schema })), { message: 's3cr3t' });
+		}
+	});
+
+	void it('fetches again after a value that does not match, and once for a marker and a string key', async () => {
+		delete process.env.FLAGS;
+		process.env[configEnvVarName('FLAGS')] = '/blocks/config/FLAGS';
+		const flags = config('FLAGS', { schema: z.object({ beta: z.boolean() }) });
+		const stored = ['{"beta":"yes"}', '{"beta":true}'];
+		let calls = 0;
+		_setSecretFetcher(async () => stored[calls++]);
+		await assert.rejects(getConfig(flags), /does not match its schema: beta: /);
+		assert.deepStrictEqual(await getConfig(flags), { beta: true });
+		assert.strictEqual(await getConfig('FLAGS'), '{"beta":true}');
+		assert.strictEqual(calls, 2);
 	});
 
 	void it('resolves from process.env first (local dev)', async () => {

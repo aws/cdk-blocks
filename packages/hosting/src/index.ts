@@ -38,6 +38,7 @@ export {
 	ManagedValueCodecError,
 	type ManagedValueJSON,
 	type ManagedValueOptions,
+	type ManagedValueOutput,
 	managedValueReplacer,
 	managedValueReviver,
 	type SecretStore,

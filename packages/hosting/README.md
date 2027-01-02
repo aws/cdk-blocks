@@ -2194,7 +2194,49 @@ const flags = await getConfig('FEATURE_FLAGS'); // SSM
   use the [`Secret`](../bb-secret/README.md) or
   [`AppSetting`](../bb-app-setting/README.md) block.
 
+### Typed reads from the marker
+
+Pass the marker to the getter instead of its key. The type comes from the
+declaration: no generated file, any TypeScript version that this package
+supports.
+
+```ts
+// src/values.ts: imported by the infra and by the server code
+import { config, secret } from '@aws-cdk-blocks/hosting';
+import { z } from 'zod';
+
+export const stripeKey = secret('STRIPE_KEY');
+export const featureFlags = config('FEATURE_FLAGS', { schema: z.object({ beta: z.boolean() }) });
+
+// infra
+environment: { STRIPE_KEY: stripeKey, FEATURE_FLAGS: featureFlags }
+
+// server code
+const key = await getSecret(stripeKey); // string
+const { beta } = await getConfig(featureFlags); // boolean
+```
+
+- A misspelled name, or a `config()` marker given to `getSecret`, is a compile
+  error.
+- With a schema, each read JSON-parses and validates the value, also in local
+  development, and returns the schema's output: defaults and transforms apply.
+  A value that does not match throws an error that names the key. For
+  `config()` it also gives the failing field and the schema's message; for `secret()` it does not,
+  because a message can quote the value. An error that a secret's schema throws
+  is replaced for the same reason.
+- Do not throw an error that contains the value from an async zod transform or
+  refinement of a `secret()`. zod 4 runs it twice and leaves one rejection
+  unhandled, which the getter cannot catch, so Node.js prints the error.
+- Import `secret` and `config` in that module from `@aws-cdk-blocks/hosting`.
+  `aws-cdk-blocks/cdk` would bring the CDK into the server bundle. The schema
+  library is part of that bundle too.
+- A marker that is missing from `environment` still compiles. The getter then
+  throws `no value found` on a deployed function.
+- An existing CDK `ISecret` / `IParameter` has no marker: read it by its key.
+
 ### Type-safe keys (`hosting-typegen`)
+
+For code that reads by string key.
 
 `getSecret` / `getConfig` accept any `string` until you run `hosting-typegen`
 (wire it as `"typegen": "hosting-typegen"`), which narrows them to the
@@ -2254,10 +2296,13 @@ environment: { FEATURE_FLAGS: config('FEATURE_FLAGS', { schema: z.object({ beta:
 const { beta } = await getConfig('FEATURE_FLAGS');   // typed as { beta: boolean }
 ```
 
-Declaring a schema sets a flag at synth: `getConfig` and `getSecret` JSON-parse
-that key on read, even without `hosting-typegen`. Typegen gives the getter the
-schema's static output type. The schema (`StandardSchemaV1`) does not run at
-runtime: the stored value is parsed, not validated.
+Declaring a schema sets a flag at synth: on a deployed function, `getConfig` and
+`getSecret` JSON-parse that key on read, even without `hosting-typegen`. In
+local development the flag is not set, and a read by key returns the string.
+Typegen gives the getter the schema's static output type. The schema
+(`StandardSchemaV1`) does not run on a read by key: the stored value is parsed,
+not validated, so a `z.coerce.date()` field is typed `Date` and holds a string.
+To run the schema, [read from the marker](#typed-reads-from-the-marker).
 
 ### Transport markers across a JSON / build boundary
 

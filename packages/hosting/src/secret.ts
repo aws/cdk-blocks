@@ -41,8 +41,12 @@ export type ValueKind = 'secret' | 'config';
 /** Unique brand. `Symbol.for` so it survives across module/realm copies. */
 export const MANAGED_BRAND: unique symbol = Symbol.for('@aws-cdk-blocks/hosting.ManagedValue');
 
-/** Marker returned by {@link secret} — a sensitive value in AWS Secrets Manager. */
-export interface SecretValue {
+/**
+ * Marker returned by {@link secret} — a sensitive value in AWS Secrets Manager.
+ *
+ * `T` is what `getSecret(marker)` returns: the schema's output type, or `string` without a schema.
+ */
+export interface SecretValue<T = unknown> {
 	readonly [MANAGED_BRAND]: true;
 	/** The logical name; the key you set with `secret set <key>` and read with `getSecret('<key>')`. */
 	readonly key: string;
@@ -53,12 +57,17 @@ export interface SecretValue {
 	 * `getSecret('<key>')` **returns the schema's output type** (typegen inlines it)
 	 * and the runtime **JSON-parses** the stored value. Carried for synth wiring
 	 * (the parse flag) and typegen type inference; never serialized to the template.
+	 * `getSecret(marker)` infers the type from the marker and also validates the value.
 	 */
-	readonly schema?: StandardSchemaV1<unknown>;
+	readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
-/** Marker returned by {@link config} — a non-sensitive value in SSM Parameter Store. */
-export interface ConfigValue {
+/**
+ * Marker returned by {@link config} — a non-sensitive value in SSM Parameter Store.
+ *
+ * `T` is what `getConfig(marker)` returns: the schema's output type, or `string` without a schema.
+ */
+export interface ConfigValue<T = unknown> {
 	readonly [MANAGED_BRAND]: true;
 	/** The logical name; the key you set with `config set <key>` and read with `getConfig('<key>')`. */
 	readonly key: string;
@@ -69,8 +78,9 @@ export interface ConfigValue {
 	 * `getConfig('<key>')` **returns the schema's output type** (typegen inlines it)
 	 * and the runtime **JSON-parses** the stored value. Carried for synth wiring
 	 * (the parse flag) and typegen type inference; never serialized to the template.
+	 * `getConfig(marker)` infers the type from the marker and also validates the value.
 	 */
-	readonly schema?: StandardSchemaV1<unknown>;
+	readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 /** Options for {@link secret} / {@link config}. */
@@ -79,10 +89,25 @@ export interface ManagedValueOptions {
 	 * A Standard Schema (Zod, Valibot, ArkType, …) describing the value. Typing it
 	 * as {@link StandardSchemaV1} keeps this API library-neutral. When provided, the
 	 * runtime getter JSON-parses the stored value and (via typegen) returns the
-	 * schema's inferred output type instead of `string`.
+	 * schema's inferred output type instead of `string`. A getter that is given the
+	 * marker needs no typegen, and validates the parsed value with this schema.
 	 */
 	readonly schema?: StandardSchemaV1<unknown>;
 }
+
+/**
+ * What a getter returns for a marker declared with options of type `O`: the schema's output
+ * type, `string` without a schema, and both when the schema is optional.
+ */
+export type ManagedValueOutput<O extends ManagedValueOptions | undefined> = O extends ManagedValueOptions
+	? 'schema' extends keyof O
+		? O['schema'] extends infer S
+			? S extends StandardSchemaV1<unknown, infer T>
+				? T
+				: string
+			: never
+		: unknown
+	: string;
 
 /** Either managed marker. */
 export type ManagedValue = SecretValue | ConfigValue;
@@ -127,9 +152,22 @@ function assertKey(fn: 'secret' | 'config', key: string): void {
  * const key = await getSecret('STRIPE_KEY');
  * ```
  */
-export function secret(key: string, options: ManagedValueOptions = {}): SecretValue {
+export function secret(key: string): SecretValue<string>;
+/**
+ * `secret(key)` with options: a `schema` sets the type of the value that the getter returns.
+ *
+ * @param key - Logical name, as in `secret(key)`.
+ * @param options - See {@link ManagedValueOptions}.
+ * @returns A {@link SecretValue} marker that carries the schema.
+ */
+// `options` is required: with `options?: O`, TypeScript drops `undefined` from an inferred `O`.
+export function secret<O extends ManagedValueOptions | undefined>(
+	key: string,
+	options: O,
+): SecretValue<ManagedValueOutput<O>>;
+export function secret(key: string, options?: ManagedValueOptions): SecretValue {
 	assertKey('secret', key);
-	return { [MANAGED_BRAND]: true, key, kind: 'secret', ...(options.schema ? { schema: options.schema } : {}) };
+	return { [MANAGED_BRAND]: true, key, kind: 'secret', ...(options?.schema ? { schema: options.schema } : {}) };
 }
 
 /**
@@ -146,9 +184,22 @@ export function secret(key: string, options: ManagedValueOptions = {}): SecretVa
  * const flags = await getConfig('FEATURE_FLAGS');
  * ```
  */
-export function config(key: string, options: ManagedValueOptions = {}): ConfigValue {
+export function config(key: string): ConfigValue<string>;
+/**
+ * `config(key)` with options: a `schema` sets the type of the value that the getter returns.
+ *
+ * @param key - Logical name, as in `config(key)`.
+ * @param options - See {@link ManagedValueOptions}.
+ * @returns A {@link ConfigValue} marker that carries the schema.
+ */
+// `options` is required: with `options?: O`, TypeScript drops `undefined` from an inferred `O`.
+export function config<O extends ManagedValueOptions | undefined>(
+	key: string,
+	options: O,
+): ConfigValue<ManagedValueOutput<O>>;
+export function config(key: string, options?: ManagedValueOptions): ConfigValue {
 	assertKey('config', key);
-	return { [MANAGED_BRAND]: true, key, kind: 'config', ...(options.schema ? { schema: options.schema } : {}) };
+	return { [MANAGED_BRAND]: true, key, kind: 'config', ...(options?.schema ? { schema: options.schema } : {}) };
 }
 
 /** Type guard: a marker produced by {@link secret}. */
@@ -187,8 +238,8 @@ export function isManagedValue(v: unknown): v is ManagedValue {
 // What IS transported is the schema's *operational* consequence — a `json` bit — so
 // a schema-bearing marker round-trips without silently changing runtime behavior:
 // the far side still emits the synth-time JSON-parse flag and parses the stored
-// value. Deep re-validation still needs the schema re-declared on the far side (the
-// runtime getter is parse-only regardless — see `secret-runtime`).
+// value. A revived marker parses but does not validate: validation needs the schema
+// re-declared on the far side, and the marker that declares it passed to the getter.
 
 /** Stable tag identifying the JSON-transport form of a {@link ManagedValue}. Fixed on the wire:
  * renaming it stops an older producer's value reviving at the same {@link MANAGED_VALUE_JSON_VERSION}. */
@@ -303,8 +354,8 @@ export function encodeManagedValue(v: ManagedValue): ManagedValueJSON {
  * on an unsupported version, unknown kind, invalid key, or any other malformed shape.
  * When the wire value's `json` bit is set, the returned marker carries a passthrough
  * schema so the far side re-emits the runtime JSON-parse flag — preserving the
- * origin's runtime behavior (deep re-validation still needs the real schema
- * re-declared; the runtime getter is parse-only either way).
+ * origin's read by key. `getSecret` / `getConfig` parse the value of a revived
+ * marker but do not validate it: that needs a marker with the real schema.
  */
 export function decodeManagedValue(v: unknown): ManagedValue {
 	const result = readWirePayload(v);
@@ -321,8 +372,8 @@ export function decodeManagedValue(v: unknown): ManagedValue {
 /**
  * Sentinel Standard Schema attached to a marker revived from a wire value whose
  * `json` bit was set. The origin's real schema is not serializable and does not
- * cross the boundary, and the runtime getter never deep-validates (it is parse-only
- * — see `secret-runtime`'s `finalizeValue`). This passthrough therefore reproduces
+ * cross the boundary, so a read of the revived marker parses and does not validate,
+ * as a read by key does. This passthrough therefore reproduces
  * exactly the operational effect of "a schema was declared": synth emits the
  * per-key JSON-parse flag, so the stored value is `JSON.parse`d on read as at the
  * origin. It is a valid, callable Standard Schema (returns its input unchanged).
