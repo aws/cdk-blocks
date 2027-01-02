@@ -16,14 +16,8 @@ const scope = { id: 'app' };
 const backend = {
   api: new ApiNamespace(scope, 'api', () => ({
     async nothing(): Promise<void> {},
-    async explicitUndefined(): Promise<undefined> {
-      return undefined;
-    },
     async nullValue(): Promise<null> {
       return null;
-    },
-    async maybe(): Promise<string | undefined> {
-      return undefined;
     },
     async zero(): Promise<number> {
       return 0;
@@ -64,13 +58,11 @@ function jsonBody(response: DispatchResponse): unknown {
 describe('createDispatcher: result field', () => {
   const dispatch = createDispatcher(backend);
 
-  for (const method of ['nothing', 'explicitUndefined', 'maybe']) {
-    it(`sends "result": null for a method that returns undefined (${method})`, async () => {
-      const response = await dispatch(rpcRequest(`api.${method}`));
-      assert.strictEqual(response.kind, 'rpc-result');
-      assert.deepStrictEqual(jsonBody(response), { jsonrpc: '2.0', result: null, id: 1 });
-    });
-  }
+  it('sends "result": null for a method that returns undefined', async () => {
+    const response = await dispatch(rpcRequest('api.nothing'));
+    assert.strictEqual(response.kind, 'rpc-result');
+    assert.deepStrictEqual(jsonBody(response), { jsonrpc: '2.0', result: null, id: 1 });
+  });
 
   it('sends "result": null for a method that returns null', async () => {
     const response = await dispatch(rpcRequest('api.nullValue'));

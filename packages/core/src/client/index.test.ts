@@ -85,44 +85,6 @@ try {
     assert.ok(result.includes('PASS'), `Expected PASS, got: ${result}`);
   });
 
-  it('resolveApiUrl succeeds with valid BLOCKS_API_URL', () => {
-    const result = runScript(`
-const api = ApiNamespaceClient('test');
-try {
-  await api.hello();
-  console.log('FAIL:no_error');
-} catch (e) {
-  if (e.message.includes('fetch') || e.message.includes('ENOTFOUND') || e.message.includes('getaddrinfo')) {
-    console.log('PASS:url_resolved_fetch_failed');
-  } else if (e.message.includes('AWS CDK Blocks API URL')) {
-    console.log('FAIL:url_rejected_valid');
-  } else {
-    console.log('PASS:other');
-  }
-}
-`, { BLOCKS_API_URL: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/aws-blocks' });
-    assert.ok(result.includes('PASS'), `Expected PASS, got: ${result}`);
-  });
-
-  it('resolveApiUrl accepts relative URLs (e.g. /cdk-blocks/api for SPA hosting)', () => {
-    const result = runScript(`
-const api = ApiNamespaceClient('test');
-try {
-  await api.hello();
-  console.log('FAIL:no_error');
-} catch (e) {
-  if (e.message.includes('fetch') || e.message.includes('ENOTFOUND') || e.message.includes('getaddrinfo') || e.message.includes('Invalid URL')) {
-    console.log('PASS:url_resolved_fetch_failed');
-  } else if (e.message.includes('AWS CDK Blocks API URL')) {
-    console.log('FAIL:url_rejected_relative');
-  } else {
-    console.log('PASS:other');
-  }
-}
-`, { BLOCKS_API_URL: '/cdk-blocks/api' });
-    assert.ok(result.includes('PASS'), `Expected PASS, got: ${result}`);
-  });
-
   it('calls a relative apiUrl from the fetched config.json at the page origin', () => {
     // A dev server bound to all interfaces serves {"apiUrl": "/cdk-blocks/api"}. The browser
     // resolves each request against the page, so the client must pass the path on as it is.

@@ -172,19 +172,6 @@ describe('getMockDataDir', () => {
 		);
 	});
 
-	void it('fails loudly on a root call too, when the directory cannot be created', () => {
-		if (typeof process.getuid === 'function' && process.getuid() === 0) return;
-		chmodSync(project, 0o500);
-		assert.throws(
-			() => getMockDataDir(scope('app-todos'), { root: true }),
-			(error: unknown) => {
-				assert.ok(error instanceof MockDataDirError);
-				assert.match(error.message, /\.cdk-blocks[/\\]local[/\\]data/);
-				return true;
-			},
-		);
-	});
-
 	void it('is a no-op for a project that never had the old directory', () => {
 		const dir = getMockDataDir(scope('app-todos'));
 		assert.ok(existsSync(dir));

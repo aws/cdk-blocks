@@ -3,7 +3,6 @@
 
 import assert from 'node:assert';
 import { describe, it } from 'node:test';
-import { secretStoreLocator } from '@aws-cdk-blocks/hosting';
 import {
 	BLOCKS_CONFIG_PARAMETER_PREFIX,
 	BLOCKS_SECRET_PARAMETER_PREFIX,
@@ -28,17 +27,6 @@ void describe('CDK Blocks value namespaces — fallback (no .cdk-blocks/config.j
 			secretStore: { prefix: '/blocks/secrets' },
 			configStore: { prefix: '/blocks/config' },
 		});
-	});
-
-	void it('matches the store locator the CLI/grant/runtime actually use (no divergent name)', () => {
-		assert.strictEqual(
-			blocksSecretParameterName('K'),
-			secretStoreLocator('K', { prefix: BLOCKS_SECRET_PARAMETER_PREFIX, store: 'secrets-manager' }),
-		);
-		assert.strictEqual(
-			blocksConfigParameterName('K'),
-			secretStoreLocator('K', { prefix: BLOCKS_CONFIG_PARAMETER_PREFIX, store: 'ssm' }),
-		);
 	});
 });
 

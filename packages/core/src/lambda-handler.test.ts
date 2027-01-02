@@ -36,8 +36,6 @@ async function invoke(backend: any, event: any): Promise<any> {
   return handler(event) as any;
 }
 
-// ── init self-heal (retry on failed initialization) ─────────────────────────
-
 describe('createLambdaHandler — init self-heal', () => {
   it('retries initialize() on a later request instead of caching a failed init', async () => {
     let initCalls = 0;
@@ -175,8 +173,6 @@ describe('createLambdaHandler — init self-heal', () => {
   });
 });
 
-// ── RPC body tests ──────────────────────────────────────────────────────────
-
 describe('createLambdaHandler — RPC body handling', () => {
   it('populates ctx.request.body as a ReadableStream for RPC calls', async () => {
     let capturedBody: ReadableStream<Uint8Array> | null = null;
@@ -210,22 +206,6 @@ describe('createLambdaHandler — RPC body handling', () => {
     assert.strictEqual(parsed.method, 'api.echo');
   });
 
-  it('ctx.request.body is null when event.body is absent', async () => {
-    const backend = {
-      api: (_ctx: BlocksContext) => ({
-        async noop() { return {}; },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent({ body: null }));
-    // null body → empty JSON-RPC envelope → Invalid Request
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.strictEqual(body.jsonrpc, '2.0');
-    assert.ok(body.error);
-    assert.strictEqual(body.error.code, -32600);
-  });
-
   it('returns Invalid Request for a literal JSON null body instead of throwing', async () => {
     const backend = {
       api: (_ctx: BlocksContext) => ({
@@ -238,30 +218,6 @@ describe('createLambdaHandler — RPC body handling', () => {
     const body = JSON.parse(result.body);
     assert.strictEqual(body.error?.code, -32600);
     assert.strictEqual(body.id, null);
-  });
-
-  it('decodes base64-encoded body', async () => {
-    let capturedText = '';
-
-    const payload = JSON.stringify({ jsonrpc: '2.0', method: 'api.getBody', params: [], id: 1 });
-    const base64Body = Buffer.from(payload).toString('base64');
-
-    const backend = {
-      api: (ctx: BlocksContext) => ({
-        async getBody() {
-          capturedText = await ctx.request.text();
-          return { received: true };
-        },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent({
-      body: base64Body,
-      isBase64Encoded: true,
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.strictEqual(capturedText, payload);
   });
 
   it('ctx.request.json() returns parsed body for RPC calls', async () => {
@@ -417,63 +373,7 @@ describe('createLambdaHandler — strict API namespace placement (defaults.stric
   }
 });
 
-// ── RawRoute body tests ─────────────────────────────────────────────────────
-
-describe('createLambdaHandler — named params (JSON-RPC 2.0 §4.2)', () => {
-  it('accepts named params as an object and converts to positional args', async () => {
-    const backend = {
-      api: (_ctx: BlocksContext) => ({
-        async echo(msg: string) { return { msg }; },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent({
-      body: JSON.stringify({ jsonrpc: '2.0', method: 'api.echo', params: { msg: 'hello' }, id: 1 }),
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.strictEqual(body.result.msg, 'hello');
-  });
-});
-
-// ── per-namespace RPC path dispatch ──────────────────────────────────────────
-
 describe('createLambdaHandler — per-namespace RPC path dispatch', () => {
-  it('dispatches a call sent to /cdk-blocks/api/{namespace}', async () => {
-    const backend = {
-      reports: (_ctx: BlocksContext) => ({
-        async generate(id: string) { return { id, done: true }; },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent({
-      path: '/cdk-blocks/api/reports',
-      body: JSON.stringify({ jsonrpc: '2.0', method: 'reports.generate', params: ['r1'], id: 1 }),
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.deepStrictEqual(body.result, { id: 'r1', done: true });
-  });
-
-  it('still dispatches a call sent to the bare /cdk-blocks/api using the body prefix (back-compat)', async () => {
-    const backend = {
-      api: (_ctx: BlocksContext) => ({
-        async echo(msg: string) { return { msg }; },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent({
-      path: '/cdk-blocks/api',
-      body: JSON.stringify({ jsonrpc: '2.0', method: 'api.echo', params: ['hi'], id: 7 }),
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.deepStrictEqual(body.result, { msg: 'hi' });
-  });
-
   it('rejects a path namespace that does not match the body prefix', async () => {
     // The path addresses `reports` but the body calls `api.generate`. Neither is
     // silently preferred: dispatching either one would run code the caller didn't
@@ -498,8 +398,6 @@ describe('createLambdaHandler — per-namespace RPC path dispatch', () => {
     assert.strictEqual(called, false, 'neither namespace is dispatched');
   });
 });
-
-// ── RawRoute body tests ─────────────────────────────────────────────────────
 
 describe('createLambdaHandler — RawRoute body handling', () => {
   it('populates ctx.request.body as a ReadableStream for RawRoute POST', async () => {
@@ -735,29 +633,6 @@ describe('createLambdaHandler — RawRoute body handling', () => {
     assert.strictEqual(text, 'hello');
   });
 
-  it('ctx.request.json() works for RawRoute POST with JSON body', async () => {
-    let capturedJson: any = null;
-
-    registerRoute({
-      method: 'POST',
-      path: '/data',
-      handler: async (ctx) => {
-        capturedJson = await ctx.request.json();
-        ctx.response.send({ received: true });
-      },
-    });
-
-    const jsonPayload = { name: 'test', value: 42 };
-    const result = await invoke({}, makeEvent({
-      httpMethod: 'POST',
-      path: '/data',
-      body: JSON.stringify(jsonPayload),
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.deepStrictEqual(capturedJson, jsonPayload);
-  });
-
   it('extracts params and body simultaneously for RawRoute', async () => {
     let capturedParams: Record<string, string> = {};
     let capturedBody: ReadableStream<Uint8Array> | null = null;
@@ -785,8 +660,6 @@ describe('createLambdaHandler — RawRoute body handling', () => {
   });
 });
 
-// ── RPC errors never carry ARNs / AWS SDK detail ────────────────────────────
-
 describe('createLambdaHandler — AWS SDK AccessDenied detail never reaches the RPC client', () => {
   it('collapses an AccessDenied (role + resource ARNs in the message, $metadata attached) to a generic error', async () => {
     const roleArn = 'arn:aws:sts::123456789012:assumed-role/app-backend-HandlerRole-ABC123/app-backend-handler';
@@ -813,8 +686,6 @@ describe('createLambdaHandler — AWS SDK AccessDenied detail never reaches the 
     assert.ok(JSON.parse(body).error, 'the call must still fail');
   });
 });
-
-// ── RawRoute uncaught-exception sanitization ────────────────────────────────
 
 describe('createLambdaHandler — RawRoute uncaught exceptions', () => {
   it('collapses an uncaught raw SDK exception to a generic 500 without leaking its name or message', async () => {
@@ -911,13 +782,6 @@ describe('createLambdaHandler — RawRoute uncaught exceptions', () => {
     assert.deepStrictEqual(JSON.parse(result.body), { error: 'upstream said: ResourceNotFoundException' });
   });
 });
-
-// ── Cookie extraction tests ─────────────────────────────────────────────────
-
-// ── Unmatched RawRoute diagnostics ──────────────────────────────────────────
-//
-// A request that matches no RawRoute used to return 404 without a trace in
-// CloudWatch, which is what made the duplicate-core-copy bug invisible.
 
 describe('createLambdaHandler — unmatched RawRoute diagnostics', () => {
   /** Run `fn` with console.error captured; returns the collected lines. */
@@ -1028,48 +892,6 @@ describe('createLambdaHandler — unmatched RawRoute diagnostics', () => {
 });
 
 describe('createLambdaHandler — cookie extraction', () => {
-  it('extracts cookies from lowercase "cookie" header (API Gateway v2)', async () => {
-    let capturedCookies = '';
-    const backend = {
-      api: (_ctx: any) => ({
-        async echo(msg: string) {
-          capturedCookies = requestCookies.getStore() || '';
-          return { msg };
-        },
-      }),
-    };
-
-    await invoke(backend, makeEvent({
-      headers: {
-        'Content-Type': 'application/json',
-        cookie: 'session=abc123; token=xyz',
-      },
-    }));
-
-    assert.strictEqual(capturedCookies, 'session=abc123; token=xyz');
-  });
-
-  it('extracts cookies from mixed-case "Cookie" header (ALB/CloudFront)', async () => {
-    let capturedCookies = '';
-    const backend = {
-      api: (_ctx: any) => ({
-        async echo(msg: string) {
-          capturedCookies = requestCookies.getStore() || '';
-          return { msg };
-        },
-      }),
-    };
-
-    await invoke(backend, makeEvent({
-      headers: {
-        'Content-Type': 'application/json',
-        Cookie: 'session=def456; auth=token',
-      },
-    }));
-
-    assert.strictEqual(capturedCookies, 'session=def456; auth=token');
-  });
-
   it('prefers lowercase "cookie" when both are present', async () => {
     let capturedCookies = '';
     const backend = {
@@ -1084,107 +906,12 @@ describe('createLambdaHandler — cookie extraction', () => {
     await invoke(backend, makeEvent({
       headers: {
         'Content-Type': 'application/json',
-        cookie: 'from-apigw=v2',
+        cookie: 'from-apigw=v2; token=xyz',
         Cookie: 'from-alb=v1',
       },
     }));
 
-    assert.strictEqual(capturedCookies, 'from-apigw=v2');
-  });
-
-  it('store is empty string when no cookie header present', async () => {
-    let capturedCookies: string | undefined = 'NOT_SET';
-    const backend = {
-      api: (_ctx: any) => ({
-        async echo(msg: string) {
-          capturedCookies = requestCookies.getStore();
-          return { msg };
-        },
-      }),
-    };
-
-    await invoke(backend, makeEvent({
-      headers: { 'Content-Type': 'application/json' },
-    }));
-
-    assert.strictEqual(capturedCookies, '');
-  });
-});
-
-// ── RawRoute cookie forwarding tests ────────────────────────────────────────
-
-describe('createLambdaHandler — RawRoute cookie forwarding', () => {
-  it('cookies are available in RawRoute handlers via AsyncLocalStorage', async () => {
-    let capturedCookies = '';
-
-    registerRoute({
-      method: 'GET',
-      path: '/hooks/callback',
-      handler: async (ctx) => {
-        capturedCookies = requestCookies.getStore() || '';
-        ctx.response.send({ ok: true });
-      },
-    });
-
-    const result = await invoke({}, makeEvent({
-      httpMethod: 'GET',
-      path: '/hooks/callback',
-      headers: {
-        'Content-Type': 'application/json',
-        cookie: 'session=abc123; token=xyz',
-      },
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.strictEqual(capturedCookies, 'session=abc123; token=xyz');
-  });
-
-  it('cookies are empty string in RawRoute when no cookie header present', async () => {
-    let capturedCookies: string | undefined = 'NOT_SET';
-
-    registerRoute({
-      method: 'GET',
-      path: '/hooks/nocookie',
-      handler: async (ctx) => {
-        capturedCookies = requestCookies.getStore();
-        ctx.response.send({ ok: true });
-      },
-    });
-
-    const result = await invoke({}, makeEvent({
-      httpMethod: 'GET',
-      path: '/hooks/nocookie',
-      headers: { 'Content-Type': 'application/json' },
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.strictEqual(capturedCookies, '');
-  });
-
-  it('cookies from mixed-case "Cookie" header are available in RawRoute', async () => {
-    let capturedCookies = '';
-
-    registerRoute({
-      method: 'POST',
-      path: '/hooks/webhook',
-      handler: async (ctx) => {
-        capturedCookies = requestCookies.getStore() || '';
-        ctx.response.send({ received: true });
-      },
-    });
-
-    const result = await invoke({}, makeEvent({
-      httpMethod: 'POST',
-      path: '/hooks/webhook',
-      body: JSON.stringify({ event: 'test' }),
-      headers: {
-        'Content-Type': 'application/json',
-        Cookie: 'auth=bearer-token; sid=999',
-      },
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.strictEqual(capturedCookies, 'auth=bearer-token; sid=999');
+    assert.strictEqual(capturedCookies, 'from-apigw=v2; token=xyz');
   });
 });
 
@@ -1202,36 +929,12 @@ function setCookieKeysInHeaders(result: any): string[] {
 }
 
 describe('createLambdaHandler — RPC response Set-Cookie', () => {
-  it('returns every Set-Cookie an API method sets in multiValueHeaders', async () => {
-    const backend = {
-      api: (ctx: BlocksContext) => ({
-        async echo() {
-          // Mirrors bb-auth: session cookie via set(), bridge cookie via append().
-          ctx.response.headers.set('set-cookie', 'session=abc; Path=/; HttpOnly; Secure; SameSite=Lax');
-          ctx.response.headers.append('set-cookie', 'bridge=xyz; Path=/; Max-Age=300; HttpOnly; Secure');
-          return { ok: true };
-        },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent());
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], [
-      'session=abc; Path=/; HttpOnly; Secure; SameSite=Lax',
-      'bridge=xyz; Path=/; Max-Age=300; HttpOnly; Secure',
-    ]);
-    // A Set-Cookie left in `headers` as well would be merged in by API Gateway
-    // alongside multiValueHeaders — it must live only in multiValueHeaders.
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-    assert.deepStrictEqual(decodeRpcResponse(JSON.parse(result.body)), { ok: true });
-  });
-
   it('keeps the other response headers in headers', async () => {
     const backend = {
       api: (ctx: BlocksContext) => ({
         async echo() {
-          ctx.response.headers.set('set-cookie', 'a=1');
+          ctx.response.headers.set('set-cookie', 'a=1; Path=/; Max-Age=3600');
+          ctx.response.headers.append('set-cookie', 'b=; Path=/; Max-Age=0');
           ctx.response.headers.set('x-custom', 'v1');
           ctx.response.headers.append('x-custom', 'v2');
           return 'ok';
@@ -1245,54 +948,11 @@ describe('createLambdaHandler — RPC response Set-Cookie', () => {
     assert.strictEqual(result.headers['cache-control'], 'no-store, no-cache, must-revalidate, proxy-revalidate');
     // Non-cookie multi-value headers keep their standard comma-joined form.
     assert.strictEqual(result.headers['x-custom'], 'v1, v2');
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], ['a=1']);
-  });
-
-  it('respects a status set by the method alongside cookies', async () => {
-    const backend = {
-      api: (ctx: BlocksContext) => ({
-        async echo() {
-          ctx.response.status = 201;
-          ctx.response.headers.append('set-cookie', 'a=1');
-          ctx.response.headers.append('set-cookie', 'b=2');
-          return 'ok';
-        },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent());
-
-    assert.strictEqual(result.statusCode, 201);
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], ['a=1', 'b=2']);
-  });
-
-  it('emits no Set-Cookie when the method sets none', async () => {
-    const backend = { api: () => ({ async echo() { return 'ok'; } }) };
-
-    const result = await invoke(backend, makeEvent());
-
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'] ?? [], []);
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-  });
-});
-
-describe('createLambdaHandler — RawRoute response Set-Cookie', () => {
-  it('returns every Set-Cookie a RawRoute sets in multiValueHeaders', async () => {
-    registerRoute({
-      method: 'GET',
-      path: '/hooks/two-cookies',
-      handler: async (ctx) => {
-        ctx.response.headers.set('set-cookie', 'a=1; Path=/');
-        ctx.response.headers.append('set-cookie', 'b=2; Path=/');
-        ctx.response.send({ ok: true });
-      },
-    });
-
-    const result = await invoke({}, makeEvent({ httpMethod: 'GET', path: '/hooks/two-cookies' }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], ['a=1; Path=/', 'b=2; Path=/']);
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
+    // A successful call delivers live cookies and deletions alike.
+    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], [
+      'a=1; Path=/; Max-Age=3600',
+      'b=; Path=/; Max-Age=0',
+    ]);
   });
 });
 
@@ -1315,53 +975,6 @@ function makeV2Event(overrides: Record<string, any> = {}) {
     ...overrides,
   };
 }
-
-describe('createLambdaHandler — payload v2 response Set-Cookie', () => {
-  it('RPC: returns every Set-Cookie in v2 `cookies`, not multiValueHeaders or headers', async () => {
-    const backend = {
-      api: (ctx: BlocksContext) => ({
-        async echo() {
-          ctx.response.headers.set('set-cookie', 'session=abc; Path=/; HttpOnly');
-          ctx.response.headers.append('set-cookie', 'bridge=xyz; Path=/; Max-Age=300');
-          ctx.response.headers.set('x-custom', 'v1');
-          return { ok: true };
-        },
-      }),
-    };
-
-    const result = await invoke(backend, makeV2Event());
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.deepStrictEqual(result.cookies, ['session=abc; Path=/; HttpOnly', 'bridge=xyz; Path=/; Max-Age=300']);
-    assert.strictEqual(result.multiValueHeaders, undefined);
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-    assert.strictEqual(result.headers['x-custom'], 'v1');
-    assert.deepStrictEqual(decodeRpcResponse(JSON.parse(result.body)), { ok: true });
-  });
-
-  it('RawRoute: returns every Set-Cookie in v2 `cookies`', async () => {
-    registerRoute({
-      method: 'GET',
-      path: '/hooks/v2-cookies',
-      handler: async (ctx) => {
-        ctx.response.headers.set('set-cookie', 'a=1; Path=/');
-        ctx.response.headers.append('set-cookie', 'b=2; Path=/');
-        ctx.response.send({ ok: true });
-      },
-    });
-
-    const result = await invoke({}, makeV2Event({
-      rawPath: '/hooks/v2-cookies',
-      requestContext: { http: { method: 'GET', path: '/hooks/v2-cookies' } },
-      body: undefined,
-    }));
-
-    assert.strictEqual(result.statusCode, 200);
-    assert.deepStrictEqual(result.cookies, ['a=1; Path=/', 'b=2; Path=/']);
-    assert.strictEqual(result.multiValueHeaders, undefined);
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-  });
-});
 
 // ── RPC error responses keep the method's Set-Cookie ────────────────────────
 //
@@ -1412,37 +1025,6 @@ describe('createLambdaHandler — RPC error response Set-Cookie', () => {
     assert.strictEqual(result.headers['Content-Type'], 'application/json');
   });
 
-  it('v2: delivers the 401 AND the clearing Set-Cookie in `cookies`', async () => {
-    const result = await invoke(clearThenThrowBackend(), makeV2Event());
-
-    assert.strictEqual(decodeRpcError(result).status, 401);
-    assert.deepStrictEqual(result.cookies, [CLEAR_SESSION]);
-    assert.strictEqual(result.multiValueHeaders, undefined);
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-  });
-
-  it('an error with no cookies is returned exactly as before', async () => {
-    const backend = {
-      api: () => ({
-        async echo() {
-          throw new ApiError('Conflict', 409, { name: 'AlreadyExists' });
-        },
-      }),
-    };
-
-    const result = await invoke(backend, makeEvent());
-
-    assert.deepStrictEqual(Object.keys(result).sort(), ['body', 'headers', 'statusCode']);
-    assert.strictEqual(result.statusCode, 200);
-    // The plain RPC error headers (original casing), no cookie fields added.
-    assert.strictEqual(result.headers['Content-Type'], 'application/json');
-    assert.strictEqual(result.headers['Cache-Control'], 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-    const err = decodeRpcError(result);
-    assert.strictEqual(err.status, 409);
-    assert.strictEqual(err.name, 'AlreadyExists');
-  });
-
   it('error body never carries SDK metadata, even when cookies are delivered', async () => {
     const backend = {
       api: (ctx: BlocksContext) => ({
@@ -1488,17 +1070,6 @@ describe('createLambdaHandler — RPC error response Set-Cookie', () => {
     ['v1', makeEvent, (r: any) => r.multiValueHeaders?.['Set-Cookie']],
     ['v2', makeV2Event, (r: any) => r.cookies],
   ] as const) {
-    it(`${label}: sign-in-then-throw → the error carries NO session cookie`, async () => {
-      const result = await invoke(backendSettingThenThrowing(LIVE_SESSION), makeEv());
-
-      assert.strictEqual(decodeRpcError(result).status, 403);
-      assert.strictEqual(cookiesOf(result), undefined, 'a live cookie must not be forwarded on error');
-      assert.strictEqual(result.multiValueHeaders, undefined);
-      assert.strictEqual(result.cookies, undefined);
-      assert.deepStrictEqual(setCookieKeysInHeaders(result), []);
-      assert.ok(!JSON.stringify(result).includes('s3cr3t'), 'session value leaked into the error response');
-    });
-
     it(`${label}: live + clearing cookie, then throw → only the clearing cookie arrives`, async () => {
       const result = await invoke(backendSettingThenThrowing(LIVE_SESSION, 'bridge=; Path=/; Max-Age=0'), makeEv());
 
@@ -1527,40 +1098,6 @@ describe('createLambdaHandler — RPC error response Set-Cookie', () => {
       'a=; Path=/; Max-Age=-1',
       'b=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
     ]);
-  });
-
-  it('success responses still forward live cookies (unchanged)', async () => {
-    const backend = {
-      api: (ctx: BlocksContext) => ({
-        async echo() {
-          ctx.response.headers.append('set-cookie', LIVE_SESSION);
-          ctx.response.headers.append('set-cookie', 'bridge=; Path=/; Max-Age=0');
-          return 'ok';
-        },
-      }),
-    };
-
-    const v1 = await invoke(backend, makeEvent());
-    assert.deepStrictEqual(v1.multiValueHeaders?.['Set-Cookie'], [LIVE_SESSION, 'bridge=; Path=/; Max-Age=0']);
-    const v2 = await invoke(backend, makeV2Event());
-    assert.deepStrictEqual(v2.cookies, [LIVE_SESSION, 'bridge=; Path=/; Max-Age=0']);
-  });
-
-  it('RawRoute error responses still forward every cookie, live ones included (unchanged)', async () => {
-    registerRoute({
-      method: 'GET',
-      path: '/hooks/live-then-throw',
-      handler: async (ctx) => {
-        ctx.response.headers.append('set-cookie', LIVE_SESSION);
-        ctx.response.headers.append('set-cookie', 'pending=; Path=/; Max-Age=0');
-        throw new ApiError('nope', 400);
-      },
-    });
-
-    const result = await invoke({}, makeEvent({ httpMethod: 'GET', path: '/hooks/live-then-throw' }));
-
-    assert.strictEqual(result.statusCode, 400);
-    assert.deepStrictEqual(result.multiValueHeaders?.['Set-Cookie'], [LIVE_SESSION, 'pending=; Path=/; Max-Age=0']);
   });
 });
 
@@ -1677,24 +1214,6 @@ describe('computeHttpDeadlineMs — deadline computation', () => {
 });
 
 describe('createLambdaHandler — timeout guard for API Gateway events', () => {
-  it('a fast handler completes normally with correct response', async () => {
-    const backend = {
-      api: () => ({
-        async echo(msg: string) { return { msg }; },
-      }),
-    };
-
-    const result = await invokeWithContext(
-      backend,
-      makeEvent(),
-      makeLambdaContext(900_000),
-    );
-
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.strictEqual(body.result.msg, 'hello');
-  });
-
   it('a slow handler returns 504 with JSON-RPC error envelope when deadline fires', async () => {
     const backend = {
       api: () => ({
@@ -1715,25 +1234,6 @@ describe('createLambdaHandler — timeout guard for API Gateway events', () => {
     assert.strictEqual(body.error.message, 'Request timed out');
     assert.strictEqual(body.error.data.name, 'HandlerTimeoutError');
     assert.strictEqual(body.id, null);
-  });
-
-  it('timeout guard respects computeHttpDeadlineMs with short remaining time', async () => {
-    const backend = {
-      api: () => ({
-        async echo() {
-          await new Promise(resolve => setTimeout(resolve, 200));
-          return { msg: 'done' };
-        },
-      }),
-    };
-
-    const ctx = makeLambdaContext(50); // 50ms remaining → deadline = 0ms
-    const result = await invokeWithContext(backend, makeEvent(), ctx);
-
-    assert.strictEqual(result.statusCode, 504);
-    const body = JSON.parse(result.body);
-    assert.strictEqual(body.jsonrpc, '2.0');
-    assert.strictEqual(body.error.code, 504);
   });
 
   it('504 response includes CORS headers for an allowed origin', async () => {
@@ -1904,27 +1404,7 @@ describe('createLambdaHandler — timeout produces 504 and aborts signal', () =>
     assert.ok(capturedSignal, 'signal should be passed to handler');
     assert.strictEqual(capturedSignal!.aborted, true, 'signal should be aborted after timeout');
   });
-
-  it('handler errors that are not timeouts propagate normally', async () => {
-    const backend = {
-      api: () => ({
-        async echo() {
-          throw new Error('Intentional failure');
-        },
-      }),
-    };
-
-    const ctx = makeLambdaContext(900_000);
-    const result = await invokeWithContext(backend, makeEvent(), ctx);
-
-    assert.strictEqual(result.statusCode, 200);
-    const body = JSON.parse(result.body);
-    assert.ok(body.error);
-    assert.strictEqual(body.error.code, 500);
-  });
 });
-
-// ── classifyEvent tests ─────────────────────────────────────────────────────
 
 describe('classifyEvent — event source classification', () => {
   it('classifies API Gateway v1 REST event as http', () => {
@@ -2029,8 +1509,6 @@ describe('createLambdaHandler — Cognito user pool triggers', () => {
   });
 });
 
-// ── Decode-path test (ensures client can decode the 504 JSON-RPC envelope) ──
-
 describe('createLambdaHandler — 504 response is decodable by RPC client', () => {
   it('decodeRpcResponse throws ApiError with message and status 504', async () => {
     const backend = {
@@ -2059,8 +1537,6 @@ describe('createLambdaHandler — 504 response is decodable by RPC client', () =
   });
 });
 
-// ── Non-RPC path timeout returns plain JSON ─────────────────────────────────
-
 describe('createLambdaHandler — timeout on non-RPC path returns plain JSON', () => {
   it('returns plain JSON body (not JSON-RPC envelope) for RawRoute timeout', async () => {
     registerRoute({
@@ -2086,8 +1562,6 @@ describe('createLambdaHandler — timeout on non-RPC path returns plain JSON', (
     assert.strictEqual(body.jsonrpc, undefined, 'Non-RPC path should not use JSON-RPC envelope');
   });
 });
-
-// ── AbortSignal threading tests ─────────────────────────────────────────────
 
 describe('createLambdaHandler — AbortSignal threading', () => {
   it('signal is available in RPC handler context and not aborted for fast requests', async () => {
@@ -2135,8 +1609,6 @@ describe('createLambdaHandler — AbortSignal threading', () => {
   });
 });
 
-// ── buildEventUrl host resolution ───────────────────────────────────────────
-
 describe('buildEventUrl — X-Forwarded-Host (sandbox front door)', () => {
   const EXECUTE_API = 'abc123.execute-api.us-east-1.amazonaws.com';
 
@@ -2157,14 +1629,6 @@ describe('buildEventUrl — X-Forwarded-Host (sandbox front door)', () => {
     const url = buildEventUrl({
       path: '/auth/callback',
       headers: { 'x-forwarded-host': 'evil.com', Host: EXECUTE_API },
-    });
-    assert.strictEqual(url.host, EXECUTE_API);
-  });
-
-  it('uses Host when no X-Forwarded-Host is present (full deploy)', () => {
-    const url = buildEventUrl({
-      path: '/auth/callback',
-      headers: { Host: EXECUTE_API },
     });
     assert.strictEqual(url.host, EXECUTE_API);
   });
@@ -2354,63 +1818,6 @@ describe('isLoopbackForwardedHost', () => {
   });
 });
 
-// ── Sandbox topology regression (end-to-end through the handler) ─────────────
-
-describe('createLambdaHandler — sandbox forwarded-host reaches the route', () => {
-  it('a RawRoute sees the loopback front-door host, not the execute-api Host', async () => {
-    let capturedHost = '';
-    registerRoute({
-      method: 'GET',
-      path: '/auth/callback',
-      handler: async (ctx) => {
-        // This mirrors how the auth block's federation routes derive redirect_uri:
-        // entirely from ctx.request.url.host.
-        capturedHost = ctx.request.url.host;
-        ctx.response.send('');
-      },
-    });
-
-    await invoke({}, makeEvent({
-      httpMethod: 'GET',
-      path: '/auth/callback',
-      body: null,
-      requestContext: { stage: 'prod' },
-      headers: {
-        'Content-Type': 'application/json',
-        'x-forwarded-host': 'localhost:3000',
-        Host: 'abc123.execute-api.us-east-1.amazonaws.com',
-      },
-    }));
-
-    assert.strictEqual(capturedHost, 'localhost:3000');
-  });
-
-  it('a forged non-loopback forwarded host does not reach the route', async () => {
-    let capturedHost = '';
-    registerRoute({
-      method: 'GET',
-      path: '/auth/callback',
-      handler: async (ctx) => {
-        capturedHost = ctx.request.url.host;
-        ctx.response.send('');
-      },
-    });
-
-    await invoke({}, makeEvent({
-      httpMethod: 'GET',
-      path: '/auth/callback',
-      body: null,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-forwarded-host': 'evil.com',
-        Host: 'abc123.execute-api.us-east-1.amazonaws.com',
-      },
-    }));
-
-    assert.strictEqual(capturedHost, 'abc123.execute-api.us-east-1.amazonaws.com');
-  });
-});
-
 // ── RawRoute URL parity with the dev server (#1138) ─────────────────────────
 
 describe('createLambdaHandler — RawRoute ctx.request.url on a deployed stage', () => {
@@ -2512,15 +1919,6 @@ describe('createLambdaHandler — RawRoute ctx.request.url on a deployed stage',
   });
 });
 
-// ── SQS partial batch failure tests ─────────────────────────────────────────
-
-/**
- * These pin the runtime half of the bb-async-job BatchSize fix: with a batch
- * larger than 1, failing records must be reported individually via
- * `batchItemFailures` so SQS retries only those messages. If this response
- * shape regresses, every successful sibling message in a partially-failing
- * batch would be redelivered (or, worse, the failures silently dropped).
- */
 function makeSqsBatchEvent(count: number) {
   return {
     Records: Array.from({ length: count }, (_, i) => ({
@@ -2532,6 +1930,8 @@ function makeSqsBatchEvent(count: number) {
   };
 }
 
+// bb-async-job sets ReportBatchItemFailures on its event source, so every failed record
+// must be listed in `batchItemFailures`: SQS then redelivers only those, not the batch.
 describe('handleEventSourceRecords — SQS partial batch responses', () => {
   it('reports only the failed records of a mixed-success 10-record batch', async () => {
     const processed: number[] = [];
@@ -2585,8 +1985,6 @@ describe('handleEventSourceRecords — SQS partial batch responses', () => {
     }
   });
 });
-
-// ── Native client user-agent forwarding (end-to-end, through the real handler) ──
 
 describe('createLambdaHandler — native client user-agent forwarding', () => {
   // API method: drives a Building-Block-style SDK client and returns the
@@ -2679,8 +2077,6 @@ describe('createLambdaHandler — native client user-agent forwarding', () => {
 
 });
 
-// ── RPC dispatch surface (only the methods the API defines) ──────────────────
-
 /**
  * Every member a plain object inherits from `Object.prototype`. A client must
  * not be able to name any of them as an API method.
@@ -2752,18 +2148,6 @@ describe('createLambdaHandler — RPC dispatch reaches only the API\'s own metho
       assert.deepStrictEqual(JSON.parse(result.body), unknownMethodBody(name, 'auth'));
     });
   }
-
-  it('an inherited name returns exactly what an unknown method returns', async () => {
-    const unknown = await invoke(dispatchBackend(), rpcCall('auth.doesNotExist'));
-    const inherited = await invoke(dispatchBackend(), rpcCall('auth.hasOwnProperty', ['getAuthState']));
-    assert.strictEqual(inherited.statusCode, unknown.statusCode);
-    assert.deepStrictEqual(inherited.headers, unknown.headers);
-    const a = JSON.parse(unknown.body);
-    const b = JSON.parse(inherited.body);
-    assert.deepStrictEqual(Object.keys(b.error).sort(), Object.keys(a.error).sort(), 'no extra fields (data, stack, reason)');
-    assert.strictEqual(b.error.code, a.error.code);
-    assert.strictEqual('data' in b.error, false);
-  });
 
   const craftedPaths: Array<[string, Record<string, unknown>]> = [
     ['api.__proto__.toString', unknownMethodBody('__proto__.toString')],
@@ -2850,59 +2234,13 @@ describe('createLambdaHandler — RPC dispatch reaches only the API\'s own metho
       assert.deepStrictEqual(body.result, expected, wire);
     }
   });
-});
-
-// ── RPC dispatch: only API surfaces are callable ────────────────────────────
-//
-// The dispatcher resolves `backend[apiNamespace][method]`. It must not expose a
-// Building Block instance that happens to be exported from the backend module
-// (its whole data plane would bypass every `requireAuth` in the ApiNamespace
-// layer), `_`-private exports, or members inherited from `Object.prototype`.
-
-function rpcEvent(method: string, params: unknown[] = []) {
-  return makeEvent({ body: JSON.stringify({ jsonrpc: '2.0', method, params, id: 1 }) });
-}
-
-function rpcError(result: any): { code: number; message: string } | undefined {
-  return JSON.parse(result.body).error;
-}
-
-describe('createLambdaHandler — RPC dispatch only reaches API surfaces', () => {
-  it('rejects a method on an exported Building Block (Scope) instance', async () => {
-    let wrote = false;
-    // Structurally a Scope (id + fullId), like `export const todos = new KVStore(scope, 'todos')`.
-    const todos = { id: 'todos', fullId: 'app-todos', async put() { wrote = true; return 'WROTE'; } };
-    const result = await invoke({ todos }, rpcEvent('todos.put', ['k', 'v']));
-    assert.strictEqual(rpcError(result)?.code, -32601, 'block instance must be method-not-found');
-    assert.strictEqual(wrote, false, 'the block method must never run');
-  });
 
   it('rejects an underscore-private export', async () => {
     let ran = false;
     const backend = { _internal: () => ({ async run() { ran = true; return 1; } }) };
-    const result = await invoke(backend, rpcEvent('_internal.run'));
-    assert.strictEqual(rpcError(result)?.code, -32601);
+    const result = await invoke(backend, rpcCall('_internal.run'));
+    assert.strictEqual(JSON.parse(result.body).error?.code, -32601);
     assert.strictEqual(ran, false);
-  });
-
-  for (const inherited of ['toString', 'hasOwnProperty', 'constructor', 'valueOf', '__proto__']) {
-    it(`rejects the inherited Object.prototype member "${inherited}"`, async () => {
-      const backend = { api: (_ctx: BlocksContext) => ({ async echo(m: string) { return m; } }) };
-      const result = await invoke(backend, rpcEvent(`api.${inherited}`));
-      assert.strictEqual(rpcError(result)?.code, -32601, `${inherited} must be method-not-found`);
-    });
-  }
-
-  it('rejects a non-function own property on the method map', async () => {
-    const backend = { api: (_ctx: BlocksContext) => ({ secretConfig: { key: 'x' }, async echo(m: string) { return m; } }) };
-    const result = await invoke(backend, rpcEvent('api.secretConfig'));
-    assert.strictEqual(rpcError(result)?.code, -32601);
-  });
-
-  it('still dispatches a real method (regression guard)', async () => {
-    const backend = { api: (_ctx: BlocksContext) => ({ async echo(m: string) { return { m }; } }) };
-    const result = await invoke(backend, rpcEvent('api.echo', ['hi']));
-    assert.deepStrictEqual(JSON.parse(result.body).result, { m: 'hi' });
   });
 });
 

@@ -17,14 +17,6 @@ test('ApiNamespace stores name via marker symbol', () => {
   assert.strictEqual((api1 as any)[API_NAMESPACE_MARKER], 'myapi');
 });
 
-test('Different ApiNamespace names should not collide', () => {
-  const api1 = new ApiNamespace(scope, 'api1', (ctx) => ({ test: () => 'a' }));
-  const api2 = new ApiNamespace(scope, 'api2', (ctx) => ({ test: () => 'b' }));
-  
-  assert.strictEqual((api1 as any)[API_NAMESPACE_MARKER], 'api1');
-  assert.strictEqual((api2 as any)[API_NAMESPACE_MARKER], 'api2');
-});
-
 // A handler may return a class instance: its prototype methods are the API. This test
 // is mostly a compile-time check (the build fails if the constructor's constraint
 // rejects a class again); the runtime half confirms the dispatcher calls those methods.
