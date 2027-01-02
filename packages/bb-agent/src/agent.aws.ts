@@ -10,7 +10,7 @@ import { BedrockAgentCoreClient, BedrockAgentCoreServiceException, InvokeAgentRu
 import type { SnapshotStorage } from '@strands-agents/sdk';
 import { S3Storage } from '@strands-agents/sdk/session/s3-storage';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
-import { AgentBase, errorCauseShape, type AgentTurnPayload } from './agent.js';
+import { AgentBase, errorCauseShape, markDispatchOutcomeUnknown, type AgentTurnPayload } from './agent.js';
 import { AgentErrors, blocksAgentError } from './errors.js';
 import type { AgentConfig, DefaultToolContext } from './types.js';
 import { BedrockModels } from './models.js';
@@ -201,9 +201,12 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			let reason = 'The request to the AgentCore Runtime failed before the turn was acknowledged.';
 			if (timedOut) reason = `The AgentCore Runtime did not acknowledge the turn within ${ACK_TIMEOUT_MS / 1000} seconds.`;
 			else if (status !== undefined) reason = `AgentCore answered the turn with HTTP ${status}.`;
-			throw blocksAgentError(
-				AgentErrors.StreamFailed,
-				`${reason} The outcome is unknown: the turn may already be running, so sending it again can run it twice.`,
+			// resume() keeps the approvals it saved for a turn that may be running.
+			throw markDispatchOutcomeUnknown(
+				blocksAgentError(
+					AgentErrors.StreamFailed,
+					`${reason} The outcome is unknown: the turn may already be running, so sending it again can run it twice.`,
+				),
 			);
 		} finally {
 			clearTimeout(timer);
