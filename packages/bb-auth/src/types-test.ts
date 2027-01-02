@@ -98,9 +98,7 @@ const okta = { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0o
 /** The same IdP federated through Cognito (the default store), which needs a client secret. */
 const oktaViaCognito = { ...okta, clientSecret: oktaSecret };
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (1) PasswordGate on — the password methods are callable normally.
-// ─────────────────────────────────────────────────────────────────────────────
 async function passwordGateOn() {
 	const auth = new Auth(scope, 'pw-on', { providers: { okta: oktaViaCognito } });
 	await auth.signIn('alice', 'pw', context);
@@ -121,11 +119,9 @@ async function passwordGateOn() {
 	await auth.signIn('alice', 'pw', context, {}, 'extra');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (2) PasswordGate off (`emailPassword: false`) — every password method is a
 //     compile error, with or without its optional trailing arguments. The
 //     diagnostic text is asserted in gate-diagnostics.test.ts.
-// ─────────────────────────────────────────────────────────────────────────────
 async function passwordGateOff() {
 	const auth = new Auth(scope, 'pw-off', { emailPassword: false, providers: { okta: oktaViaCognito } });
 	type _gate = Expect<Equal<PasswordGate<OptionsOf<typeof auth>>, PasswordOff>>;
@@ -154,9 +150,7 @@ async function passwordGateOff() {
 	await auth.signOut(context);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (3) FederationGate on — getSignInUrl is callable normally.
-// ─────────────────────────────────────────────────────────────────────────────
 async function federationGateOn() {
 	const auth = new Auth(scope, 'fed-on', { providers: { okta: oktaViaCognito } });
 	const url: string = await auth.getSignInUrl(context, 'okta');
@@ -165,11 +159,9 @@ async function federationGateOn() {
 	type _gate = Expect<Equal<FederationGate<OptionsOf<typeof auth>, [x?: 1]>, [x?: 1]>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (4) FederationGate off (no providers) — getSignInUrl is a compile error.
 //     Zero-config, an empty options object, and options that configure
 //     something else all count as "no providers".
-// ─────────────────────────────────────────────────────────────────────────────
 async function federationGateOff() {
 	// With no provider configured, `ProviderIdOf<O>` is `never`, so any provider
 	// *literal* is rejected by the `provider` parameter alone. Pass a value of
@@ -193,9 +185,7 @@ async function federationGateOff() {
 	type _closed = Expect<Equal<FederationGate<{ emailPassword: true }, [x?: 1]>, FederationOff>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (5) Provider-id narrowing — the record keys are the provider ids.
-// ─────────────────────────────────────────────────────────────────────────────
 async function providerIdNarrowing() {
 	const auth = new Auth(scope, 'ids', {
 		providers: {
@@ -242,10 +232,8 @@ async function providerIdNarrowing() {
 	});
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (6)(7)(8) `emailPassword: true`, omitted, and the object form all count as
 //     enabled — the gate resolves to the method's ordinary trailing parameters.
-// ─────────────────────────────────────────────────────────────────────────────
 type SignInTail = [options?: SignInOptions];
 
 async function emailPasswordTrue() {
@@ -275,13 +263,11 @@ async function emailPasswordObject() {
 	type _gate = Expect<Equal<PasswordGate<{ emailPassword: { selfSignUp: false } }, SignInTail>, SignInTail>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (9) Variance regression guard — every narrowly configured `Auth<{…}>` is
 //     assignable to the plain `Auth`. A conditional *property* type broke
 //     exactly this for `AuthCognito` (14 call sites); the parameter-position
 //     gates must not. Includes the gate-OFF configurations, which only work
 //     because the wide gates are supertypes of both resolutions.
-// ─────────────────────────────────────────────────────────────────────────────
 function takesWide(_auth: Auth): void {
 	/* no-op */
 }
@@ -332,12 +318,10 @@ function varianceGuard() {
 	);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (10) The wide `Auth` — what a helper typed `(auth: Auth)` can call. It
 //      behaves like the zero-config default: password methods callable (a
 //      runtime check backs them, since the instance might have them off),
 //      federation methods closed.
-// ─────────────────────────────────────────────────────────────────────────────
 async function wideSurface(auth: Auth) {
 	await auth.signIn('alice', 'pw', context);
 	await auth.signIn('alice', 'pw', context, { preferredChallenge: 'PASSWORD' });
@@ -349,9 +333,7 @@ async function wideSurface(auth: Auth) {
 	type _urlTail = Expect<Equal<FederationGate<AuthOptions, [options?: SignInUrlOptions]>, FederationOff>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (11) `GroupOf<O>` narrows `requireRole` and the returned user's `groups`.
-// ─────────────────────────────────────────────────────────────────────────────
 async function groupNarrowing() {
 	const auth = new Auth(scope, 'groups', { users: { groups: ['admins', { name: 'readers', precedence: 1 }] } });
 	const admin = await auth.requireRole(context, 'admins');
@@ -366,10 +348,8 @@ async function groupNarrowing() {
 	void user;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (12) `Auth<O>` structurally satisfies `BlocksAuth` (the auth-common contract),
 //      whatever the configuration.
-// ─────────────────────────────────────────────────────────────────────────────
 function satisfiesBlocksAuth() {
 	const zero: BlocksAuth = new Auth(scope, 'ba-zero');
 	const groups: BlocksAuth = new Auth(scope, 'ba-groups', { users: { groups: ['admins'] } });
@@ -394,9 +374,7 @@ function passkeyUserVerification() {
 	void bad;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (13) MfaGate — the MFA methods need `mfa` on (and email + password).
-// ─────────────────────────────────────────────────────────────────────────────
 type MfaOff = [ERROR_mfa_is_off_on_this_Auth_instance: never];
 async function mfaGate() {
 	const on = new Auth(scope, 'mfa-on', { mfa: 'optional' });
@@ -444,9 +422,7 @@ async function mfaGate() {
 	type _unknown = Expect<Equal<MfaEnabled<OptionsOf<typeof unknown>>, boolean>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (14) PasskeyGate — the passkey methods need a `passkeys` options object.
-// ─────────────────────────────────────────────────────────────────────────────
 async function passkeyGate() {
 	const on = new Auth(scope, 'pk-gate-on', {
 		users: { authFlow: 'USER_AUTH' },
@@ -472,18 +448,14 @@ async function passkeyGate() {
 	type _wideUnknown = Expect<Equal<PasskeysEnabled<AuthOptions>, boolean>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (17) A generic `Auth<O>` is assignable to the wide `Auth` (test harnesses and
 //      generic helpers rely on it) — the reason MfaGate / PasskeyGate are open
 //      on the wide type.
-// ─────────────────────────────────────────────────────────────────────────────
 function genericToWide<O extends AuthOptions>(auth: Auth<O>): Auth {
 	return auth;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (15) Devices (PasswordGate) and the ungated account surface.
-// ─────────────────────────────────────────────────────────────────────────────
 async function accountSurface() {
 	const auth = new Auth(scope, 'account', { users: { attributes: [{ name: 'department' }] } });
 	const devices = await Array.fromAsync(auth.scanDevices(context));
@@ -510,11 +482,8 @@ async function accountSurface() {
 	await oidcOnly.deleteUser(context);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (16) The admin gate — `auth.admin` needs an `admin` object; `admin.actions`
-//      gates each method; group names narrow. Carried over from AuthCognito's
-//      admin.types-test.ts.
-// ─────────────────────────────────────────────────────────────────────────────
+//      gates each method; group names narrow.
 async function adminGate() {
 	const off = new Auth(scope, 'admin-off', { users: { groups: ['admins'] } });
 	// @ts-expect-error — admin not enabled; `auth.admin` is AdminDisabled.
@@ -570,7 +539,7 @@ async function adminGate() {
 	// @ts-expect-error — `true` is not AdminOptions (the opt-in must be an object).
 	new Auth(scope, 'admin-true', { admin: true });
 
-	// Admin-enabled instances stay assignable to the wide `Auth` (AuthCognito's did not)…
+	// Admin-enabled instances stay assignable to the wide `Auth`…
 	takesWide(full);
 	takesWide(groupsOnly);
 	// …and the wide type cannot reach the surface without narrowing.
@@ -580,7 +549,6 @@ async function adminGate() {
 	type _wide = Expect<Equal<AdminGetterOf<AuthOptions>, AdminSurface<AuthOptions> | AdminDisabled>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (18) Unknown options. `const O` inference does no excess-property
 //      check once the literal shares a key with `AuthOptions` (a literal with
 //      *only* unknown keys is caught by TypeScript's weak-type check), so a
@@ -593,7 +561,7 @@ async function adminGate() {
 //      why the constructor parameter is not made exact (`O & NoExcess<O>`): no
 //      such check can be proven for a still-generic `O`, so both patterns would
 //      need a cast (see DESIGN.md, "Unknown options").
-// ─────────────────────────────────────────────────────────────────────────────
+
 // The replaced keys (`socialProviders`, …) are typed as errors, not options, so the validator does not list them.
 type _shapeKeys = Expect<
 	Equal<
@@ -616,12 +584,10 @@ function unknownOptionsCompile() {
 	new Auth(scope, 'misplaced', { preferredChallenge: 'EMAIL_OTP', users: { authFlow: 'USER_AUTH' } });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (19) `SignInNextStep<O>` narrows to the steps the configuration can produce,
 //      so a `switch` on `nextStep.name` is exhaustive over just those. The wide
 //      type (and anything the compiler cannot see) keeps every step, and every
 //      narrowed result stays assignable to the wide one.
-// ─────────────────────────────────────────────────────────────────────────────
 type StepNames<A> = A extends Auth<infer O> ? SignInNextStep<O>['name'] : never;
 type AlwaysSteps = 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED' | 'RESET_PASSWORD' | 'CONFIRM_SIGN_UP';
 type MfaSelectionSteps = 'CONTINUE_SIGN_IN_WITH_MFA_SELECTION' | 'CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION';
@@ -755,10 +721,8 @@ function genericSignInStep<O extends AuthOptions>(result: SignInResult<O>): Sign
 	return result.status === 'continueSignIn' ? result.nextStep : null;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (20) A factor `mfa.types` leaves out is typed by a branded error type, so the
 //      diagnostic names the cause (asserted in gate-diagnostics.test.ts).
-// ─────────────────────────────────────────────────────────────────────────────
 type TotpOnly = { mfa: { mode: 'optional'; types: ['TOTP'] } };
 type _smsBrand = Expect<Equal<MfaPreferenceInput<TotpOnly>['sms'], ERROR_SMS_is_not_in_mfa_types | undefined>>;
 type _emailBrand = Expect<Equal<MfaPreferenceInput<TotpOnly>['email'], ERROR_EMAIL_is_not_in_mfa_types | undefined>>;
@@ -772,32 +736,26 @@ type _totpBrand = Expect<
 	>
 >;
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (21) `AdminDisabled` lists every admin method (each uncallable), so a call is
 //      reported as a missing gate argument naming the fix, not as a missing
 //      property (asserted in gate-diagnostics.test.ts).
-// ─────────────────────────────────────────────────────────────────────────────
 type _adminKeys = Expect<Equal<Exclude<keyof AdminDisabled, '__adminNotEnabled'>, keyof AdminSurface>>;
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (22) `signInProvider` keeps `'password'` with `emailPassword: false`: the
 //      guards still return it for a bearer token from another app client and
 //      for a session issued before email + password was turned off
 //      (bearer.mock.test.ts proves both at runtime).
-// ─────────────────────────────────────────────────────────────────────────────
 async function signInProviderWithoutPassword() {
 	const auth = new Auth(scope, 'provider-no-pw', { emailPassword: false, providers: { okta: oktaViaCognito } });
 	const user = await auth.requireAuth(context);
 	type _provider = Expect<Equal<typeof user.signInProvider, 'password' | 'okta'>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (23) Options in a variable (README, "Mode gates"). `as const satisfies
 //      AuthOptions` keeps every narrowing. Plain `satisfies AuthOptions` keeps
 //      the gates (`false` stays a literal) but widens arrays, so the declared
 //      groups become `string[]` and `requireRole` accepts any string. A
 //      variable annotated `: AuthOptions` loses both.
-// ─────────────────────────────────────────────────────────────────────────────
 async function satisfiesForms() {
 	const constOpts = {
 		emailPassword: false,
@@ -831,22 +789,10 @@ async function satisfiesForms() {
 	await wide.signIn('u', 'p', context); // the wide type: callable, checked at runtime
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (24) `store` picks where users live; each store accepts only its own options
 //      and provider `type`s. Options are captured by `const O`, which does no
 //      excess-property check, so every wrong-store key is declared with a named
-//      error type on the other arm. What the compiler says for the three most
-//      common mistakes:
-//
-//      - `emailPassword` (or `mfa`, `admin`, …) under `store: 'builtin'`:
-//        "Type '{}' is not assignable to type 'false | ERROR_needs_store_cognito<"emailPassword"> | undefined'."
-//        (an array value, e.g. `users.attributes`: "Property '__blocksOptionError' is missing in type
-//        '{ name: string; }[]' but required in type 'ERROR_needs_store_cognito<"users.attributes">'.")
-//      - a leftover `oidcProviders` (or `socialProviders` / `samlProviders`):
-//        "Type '{ okta: { … } }' is not assignable to type 'ERROR_replaced_by_providers'."
-//      - `type: 'google'` under `store: 'builtin'`:
-//        "Type '"google"' is not assignable to type '"oidc" | "oauth2" | "stub"'."
-// ─────────────────────────────────────────────────────────────────────────────
+//      error type on the other arm.
 function wrongStoreOptions() {
 	// Cognito-only options under `store: 'builtin'`.
 	// @ts-expect-error — ERROR_needs_store_cognito<'emailPassword'>
@@ -895,12 +841,12 @@ function wrongStoreOptions() {
 	// Cognito provider types under `store: 'builtin'`.
 	new Auth(scope, 'b-google', {
 		store: 'builtin',
-		// @ts-expect-error — "google" is not "oidc" | "oauth2" | "stub".
+		// @ts-expect-error — "google" is not "oidc" | "oauth2" | "stub" | "verified".
 		providers: { google: { type: 'google', clientId: 'g', clientSecret: googleSecret } },
 	});
 	new Auth(scope, 'b-saml', {
 		store: 'builtin',
-		// @ts-expect-error — "saml" is not "oidc" | "oauth2" | "stub".
+		// @ts-expect-error — "saml" is not "oidc" | "oauth2" | "stub" | "verified".
 		providers: { partner: { type: 'saml', metadataUrl: 'https://partner.example.com/saml' } },
 	});
 
@@ -961,11 +907,9 @@ function wrongStoreOptions() {
 	new Auth(scope, 'bad-store', { store: 'dynamo', providers: { okta } });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (25) The surface of a `store: 'builtin'` block: no password, MFA, devices or
 //      admin methods (each a compile error naming the store); the providers
 //      narrow everything else, and the instance is still a plain `Auth`.
-// ─────────────────────────────────────────────────────────────────────────────
 async function blocksSurface() {
 	const auth = new Auth(scope, 'blocks-surface', {
 		store: 'builtin',
@@ -1024,10 +968,8 @@ async function blocksSurface() {
 	void [wide, contract];
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (26) `validateUser` has the same signature on both stores (a 'builtin' block
 //      only ever calls it with `phase: 'signIn'`), so one hook fits either.
-// ─────────────────────────────────────────────────────────────────────────────
 type ValidateUser = ((candidate: UserCandidate) => Promise<void>) | undefined;
 type _cognitoValidate = Expect<Equal<CognitoAuthOptions['validateUser'], ValidateUser>>;
 type _builtinValidate = Expect<Equal<BuiltinAuthOptions['validateUser'], ValidateUser>>;
@@ -1054,7 +996,6 @@ function validateUserOnEitherStore() {
 	new Auth(scope, 'validate-shared-blocks', { store: 'builtin', providers: { okta }, validateUser: corporateOnly });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (27) Per-store provider narrowing: a `'builtin'` user never signed in with a
 //      password; an empty `providers` gates the federation methods; the mock-
 //      only options are refused on `'builtin'`. Provider-entry keys of the other
@@ -1062,7 +1003,6 @@ function validateUserOnEitherStore() {
 //      `providers` compile (`const O` does no excess-property check, and a
 //      record's keys are free): the construction-time check rejects them
 //      (`option-validation.test.ts`, `resolve-options.test.ts`).
-// ─────────────────────────────────────────────────────────────────────────────
 async function perStoreProviders() {
 	const builtin = new Auth(scope, 'ps-builtin', { store: 'builtin', providers: { okta, local: stubIdp() } });
 	const builtinUser = await builtin.requireAuth(context);
@@ -1097,13 +1037,11 @@ async function perStoreProviders() {
 	new Auth(scope, 'ps-builtin-empty', { store: 'builtin', providers: {} });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (28) A ternary between two provider maps with different keys (one map per
 //      environment) keeps the narrow ids on either store: TypeScript normalizes
 //      the union of object literals to `{ okta: …; local?: undefined } | …`,
 //      which the `providers` record must accept (`… | undefined`), or `O` falls
 //      back to the wide default and every id is rejected.
-// ─────────────────────────────────────────────────────────────────────────────
 async function ternaryProviderMaps() {
 	const builtin = new Auth(scope, 'tern-builtin', {
 		store: 'builtin',
@@ -1139,11 +1077,9 @@ async function ternaryProviderMaps() {
 	await cognito.requireRole(context, 'admin');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (29) `BuiltinUserOptions` lists its keys (so each error member can carry
 //      `@deprecated`, asserted in gate-diagnostics.test.ts): they stay exactly
 //      those of `UserPoolOptions`, each but `groups` a named error.
-// ─────────────────────────────────────────────────────────────────────────────
 type PoolOnlyUserKey = Exclude<keyof UserPoolOptions, 'groups'>;
 type _builtinUserKeys = Expect<Equal<keyof BuiltinUserOptions, keyof UserPoolOptions>>;
 type _builtinUserErrors = Expect<

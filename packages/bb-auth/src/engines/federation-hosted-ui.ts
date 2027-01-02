@@ -219,8 +219,6 @@ export class HostedUiFederationEngine implements FederationEngine {
 		});
 	}
 
-	// ── FederationEngine ────────────────────────────────────────────────────
-
 	async buildSignInUrl(context: BlocksContext, options: SignInUrlOptions): Promise<string> {
 		// Validated and normalised up front: the stored form is what the callback emits.
 		const redirectPath = signInRedirectPath(options.redirectPath);
@@ -297,10 +295,6 @@ export class HostedUiFederationEngine implements FederationEngine {
 				});
 				throw rejected;
 			}
-			// `description` is managed login's own text — it can quote the
-			// request, name a trigger ARN or the pool — and `ApiError.message` is what
-			// the `<Authenticator>` renders. So the client gets the fixed message and
-			// the text goes to the log only, as the error policy does for every other engine error.
 			throw idpError(
 				maskIdpCallbackError(this.host.log, '[bb-auth] managed login returned an error', {
 					provider: this.provider.id,
@@ -414,8 +408,6 @@ export class HostedUiFederationEngine implements FederationEngine {
 			expiresIn: out.expiresIn ?? DEFAULT_TOKEN_LIFETIME_SECONDS,
 		};
 	}
-
-	// ── Internals ───────────────────────────────────────────────────────────
 
 	private get callbackPath(): string {
 		return this.host.options.redirects?.callbackPath ?? DEFAULT_CALLBACK_PATH;

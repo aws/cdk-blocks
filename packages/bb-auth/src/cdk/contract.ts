@@ -149,10 +149,6 @@ export function requiresUserPool(options: ResolvedAuthOptions | undefined): bool
 	);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// validateUser's PreSignUp trigger
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * Whether the CDK layer wires the pool's Cognito PreSignUp trigger
  * (`LambdaConfig.PreSignUp`) for these options: `validateUser` is set and the
@@ -185,10 +181,6 @@ export function preSignUpTriggerConfigKey(fullId: string): string {
 	const upper = fullId.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 	return `BLOCKS_AUTH_COGNITO_${upper}_PRE_SIGN_UP_TRIGGER`;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Bearer tokens
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * The `registerConfig()` key that carries the extra bearer client ids
@@ -300,10 +292,6 @@ export function assertBearerClientIds(fullId: string, options: ResolvedAuthOptio
 		}
 	}
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Hosted-UI federation
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * The reserved route subtree every auth route lives under. Identical to

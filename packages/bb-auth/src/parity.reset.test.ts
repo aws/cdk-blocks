@@ -11,9 +11,7 @@
  * The local user is put into each state through the public API (sign-up,
  * attribute verification, MFA preference); the AWS side's `ForgotPassword` is
  * answered by {@link cognitoForgotPassword}, a stand-in that applies the
- * documented rule to that same state. Before this fix the mock sent the code to
- * the email if there was one, else the phone, verified or not, and sent a
- * local code to a user with no verified contact at all.
+ * documented rule to that same state.
  */
 
 import assert from 'node:assert';

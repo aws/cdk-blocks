@@ -16,11 +16,6 @@
  * `AWS::Cognito::UserPoolIdentityProvider.ProviderDetails`, and none at all in
  * custom-resource properties.
  *
- * Ported from `bb-auth-oidc`'s deployed handler, generalized from a fixed
- * client-id/secret pair to any set of secret details, and hardened so that a
- * provider-type change (the old resource's Delete arriving after the new one's
- * Create, under the same provider name) cannot delete the new provider.
- *
  * Bundled to `dist/idp-registration-lambda/index.js` by `npm run build:lambda`
  * (esbuild); `@aws-sdk/*` is provided by the Node.js Lambda runtime and is
  * marked external.

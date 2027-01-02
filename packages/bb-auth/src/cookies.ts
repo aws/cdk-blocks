@@ -4,10 +4,9 @@
 /**
  * Session and auto-sign-in cookies.
  *
- * **Byte-compatible with `AuthCognito`** (ported from
- * `bb-auth-cognito/src/cookies.ts` with its security fixes), because an app that
- * switches `AuthCognito` → `Auth` with the same id must keep its users signed
- * in:
+ * **Byte-compatible with `AuthCognito`**: an app that switches `AuthCognito` →
+ * `Auth` with the same id keeps the cookie's name and format, but not its stored
+ * sessions (MIGRATION.md, "The session store"):
  *
  * - the session cookie is named `auth_<fullId>`;
  * - its value is `<sessionId>.<base64url(HMAC-SHA256(sessionId, secret))>`,
@@ -20,9 +19,8 @@
  * With `session.hostPrefix` (off by default) every name gains the `__Host-`
  * prefix on an HTTPS deploy; see {@link cookieNamePrefix}.
  *
- * Reading is anchored and regex-escaped (never `bb-auth-basic`'s unanchored
- * reader, under which `my_auth_foo=` satisfies a lookup for `auth_foo`), and
- * signatures are compared in constant time.
+ * Reading is anchored and regex-escaped, and signatures are compared in
+ * constant time.
  *
  * Internal — not exported from any package entry.
  *
@@ -40,26 +38,12 @@ import { constantTimeEquals } from '@aws-cdk-blocks/core/bb-utils';
 import { sessionCookieName } from './cdk/contract.js';
 
 /**
- * Build the full cookie-attribute string (everything after `name=value`) for a
- * session cookie on this request. Security attributes come from the shared
- * {@link buildCookieSecurityAttrs} helper (D-007); `isLocalhost` is true only for
- * a loopback `Origin` / `Host` in a local process ({@link isLocalDevRequest}, from
- * deploy config), so on deployed compute a request header cannot drop `Secure` or
- * `Partitioned`; and `plainHttpOrigin` comes from the
- * deployed front door's own scheme (`BLOCKS_PUBLIC_ORIGIN`, as `AuthBasic` did):
- * behind an ALB with no TLS listener a `Secure` cookie would be dropped by the
- * browser, and the session with it. Every cookie this block sets (session,
- * auto-sign-in bridge, pending federated sign-in) is built here.
- *
- * Dropping `Secure` that way happens only in a sandbox deploy: outside one, a
- * same-origin cookie over a plain-HTTP front door throws
- * `AuthErrors.InsecureTransport` before any `Set-Cookie` line is written.
- * Sign-in checks this with {@link assertSessionCookieTransport} before it
- * stores anything, so a refused sign-in writes no session. A clearing cookie
- * (`clearing: true`, `Max-Age=0`) carries no value and is never refused, so
- * sign-out and account deletion still clear the cookie. A front door with
- * `allowPlainHttp: true` (config `BLOCKS_ALLOW_PLAIN_HTTP`, registered by
- * `Hosting`) opts out of the refusal: its cookies drop `Secure` as in a sandbox.
+ * The cookie attributes after `name=value` ({@link buildCookieSecurityAttrs} has
+ * the rules). Every cookie this block sets (session, auto-sign-in bridge, pending
+ * federated sign-in) is built here, and a refused one throws
+ * `AuthErrors.InsecureTransport` before any `Set-Cookie` line is written. Sign-in
+ * checks first ({@link assertSessionCookieTransport}), so a refused sign-in stores
+ * no session.
  */
 function cookieAttrsForRequest(ctx: BlocksContext, crossDomain: boolean, clearing = false): string {
 	const security = buildCookieSecurityAttrs({

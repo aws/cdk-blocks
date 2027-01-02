@@ -5,9 +5,8 @@
  * Pure helpers on the AWS path: the ID-token attribute allow-shape and the
  * per-request memo behind `requireRole`'s live group reads.
  *
- * Ported from `bb-auth-cognito/src/index.aws.test.ts` unchanged. In `Auth`
- * the helpers live in `sessions.ts` and `auth-base.ts` (shared by every
- * runtime), not on the AWS entry, whose exports must match the other entries.
+ * The helpers live in `sessions.ts` and `auth-base.ts` (shared by every runtime),
+ * not on the AWS entry, whose exports must match the other entries.
  */
 
 import assert from 'node:assert';
@@ -98,10 +97,6 @@ describe('extractUserAttributes (JWT allow-shape)', () => {
 });
 
 describe('memoizePerContext (requireRole per-request dedupe)', () => {
-	// Locks the "one AdminListGroupsForUser per request" invariant that requireRole
-	// relies on — a refactor handing liveGroupsForUser a per-call object instead of
-	// the request context would silently restore N calls per request, and only this
-	// asserts against it.
 	test('same context + key → factory runs once; concurrent lookups share one call', async () => {
 		const memo = new WeakMap<object, Map<string, Promise<number>>>();
 		const ctx = {};

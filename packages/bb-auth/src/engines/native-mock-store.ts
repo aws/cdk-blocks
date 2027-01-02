@@ -192,10 +192,6 @@ export interface MockState {
 	sessionSecret: string;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Service-shaped errors
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * An error shaped like the Cognito SDK's: `name` is the exception name. The
  * mock throws these (not `ApiError`s) so `AuthBase` maps them through the very
@@ -217,10 +213,6 @@ export const userNotFound = (): Error => serviceError(AuthErrors.UserNotFound, '
 const ASCII_WHITESPACE = /^[ \t\n\v\f\r]$/;
 /** A character Cognito refuses anywhere in a password. See `MockStore.enforcePasswordFormat`. */
 const LINE_BREAK = /[\n\r]/;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Parsing (tolerant)
-// ─────────────────────────────────────────────────────────────────────────────
 
 const MFA_FACTORS: ReadonlySet<string> = new Set(['SMS', 'TOTP', 'EMAIL']);
 
@@ -417,10 +409,6 @@ function emptyState(): MockState {
 	return { users: {}, groups: {}, codes: {}, challenges: {}, sessionSecret: newSessionSecret() };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tokens
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * A JWT-shaped string with `alg: 'none'` and a fixed placeholder signature —
  * `AuthCognito`'s mock token format. Nothing verifies it: the token is minted
@@ -464,10 +452,6 @@ function idTokenAttributeClaims(attributes: Record<string, string>): Record<stri
 	if (address !== undefined) claims.address = { formatted: address };
 	return claims;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// The store
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** What the store needs from its host. */
 export interface MockStoreOptions {
@@ -574,8 +558,6 @@ export class MockStore {
 		writeFileSync(tmp, JSON.stringify({ ...this.extras, ...this.state }, null, 2));
 		renameSync(tmp, this.file);
 	}
-
-	// ── Users & groups ──────────────────────────────────────────────────────
 
 	/** The user stored under exactly `username` (the Cognito `Username`) — for internal keys such as a token's `username` claim. */
 	user(username: string): MockUserRecord | undefined {
@@ -761,8 +743,6 @@ export class MockStore {
 		return `Aa1!${crypto.randomBytes(9).toString('base64url')}`;
 	}
 
-	// ── Codes ───────────────────────────────────────────────────────────────
-
 	/**
 	 * Issue a 6-digit code for `purpose`: store it, write `last-code.json`, and
 	 * call the `codeDelivery` hook (else log it at info level). `username` is
@@ -819,8 +799,6 @@ export class MockStore {
 		writeFileSync(this.lastCodeFile, JSON.stringify({ username, code, purpose }, null, 2));
 	}
 
-	// ── Challenges ──────────────────────────────────────────────────────────
-
 	/** Mint a challenge session token, persist the challenge, and bake the token into the step. */
 	issueChallenge(
 		username: string,
@@ -856,8 +834,6 @@ export class MockStore {
 		delete this.state.challenges[token];
 		this.flush();
 	}
-
-	// ── Tokens ──────────────────────────────────────────────────────────────
 
 	/**
 	 * Mint Cognito-shaped tokens for `username`. `authTime` (seconds) is kept

@@ -77,11 +77,9 @@ type PasskeyActionName =
 type TotpActionName = 'setUpTotp' | 'verifyTotpSetup';
 type MfaPreferenceActionName = 'getMfaPreference' | 'updateMfaPreference';
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (1) One OIDC provider and no email + password (`store: 'builtin'`).
 //     Repro: the password actions are compile errors; signOut is the only
 //     action. `emailPassword: false` on the Cognito store is the same.
-// ─────────────────────────────────────────────────────────────────────────────
 async function oidcOnly() {
 	const auth = new Auth(scope, 'oidc-only', { store: 'builtin', providers: { okta } });
 	const authApi = auth.createApi();
@@ -113,9 +111,7 @@ async function oidcOnly() {
 	type _wide = Expect<Equal<FederatedActionNameOf<AuthOptions>, `signIn:${string}`>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (2) Email + password, passkeys off, MFA off — the default shape.
-// ─────────────────────────────────────────────────────────────────────────────
 async function passwordOnly() {
 	const auth = new Auth(scope, 'pw-only', { emailPassword: true });
 	const authApi = auth.createApi();
@@ -146,9 +142,7 @@ async function passwordOnly() {
 	type _challenges = Expect<Equal<ChallengesOf<OptionsOf<typeof auth>>, 'newPassword'>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (3) MFA on: the confirmSignIn payload follows `mfa.types`.
-// ─────────────────────────────────────────────────────────────────────────────
 async function mfaTotpOnly() {
 	const auth = new Auth(scope, 'mfa-totp', { mfa: { mode: 'optional', types: ['TOTP'] } });
 	const authApi = auth.createApi();
@@ -170,11 +164,9 @@ async function mfaTotpOnly() {
 	>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (3b) MFA enrolment actions: authenticator setup follows 'TOTP' in
 //      `mfa.types`; the preference actions follow MFA, and their factors follow
 //      `mfa.types`.
-// ─────────────────────────────────────────────────────────────────────────────
 async function mfaEnrolmentActions() {
 	const auth = new Auth(scope, 'mfa-totp-actions', { mfa: { mode: 'optional', types: ['TOTP'] } });
 	const authApi = auth.createApi();
@@ -231,9 +223,7 @@ function mfaEmailOnly() {
 	type _off = Expect<Equal<ChallengesOf<{ mfa: { mode: 'off'; types: ['TOTP'] } }>, 'newPassword'>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (4) Passkeys on (USER_AUTH): the passkey actions and the USER_AUTH challenges.
-// ─────────────────────────────────────────────────────────────────────────────
 async function passkeysOn() {
 	const auth = new Auth(scope, 'passkeys', {
 		users: { authFlow: 'USER_AUTH' },
@@ -257,10 +247,8 @@ async function passkeysOn() {
 	type _flow = Expect<Equal<AuthFlowOf<OptionsOf<typeof auth>>, 'USER_AUTH'>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (5) Unknown at compile time — a gate the compiler cannot resolve keeps its
 //     actions (a runtime check backs them), and the wide type is the full union.
-// ─────────────────────────────────────────────────────────────────────────────
 async function unknownGates(wide: Auth, flag: boolean) {
 	type _wide = Expect<Equal<AuthActionInputOf<AuthOptions>, AuthActionInput>>;
 	// The wide API takes every action; its user is the wide client user, an `AuthUser`.
@@ -277,10 +265,8 @@ async function unknownGates(wide: Auth, flag: boolean) {
 	await maybePassword.setAuthState({ action: 'signIn', username: 'u', password: 'p' });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (6) Source compatibility — the default generic, and a narrowed API passed to
 //     helpers typed with the plain `AuthStateApi` (Authenticator, auth-common).
-// ─────────────────────────────────────────────────────────────────────────────
 function takesPlainApi(_api: AuthStateApi): void {
 	/* no-op */
 }
@@ -317,11 +303,9 @@ function genericHelper<const O extends AuthMockOptions>(auth: Auth<O>): AuthStat
 	return auth.createApi();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (7) The signed-in user is typed by the options too, in `AuthState.user` and
 //     in every UI helper: groups, attributes and userSub, without the
 //     server-only claims.
-// ─────────────────────────────────────────────────────────────────────────────
 async function typedUser() {
 	const auth = new Auth(scope, 'typed-user', {
 		users: { groups: ['admins', 'readers'], attributes: [{ name: 'department' }] },
@@ -374,11 +358,9 @@ async function typedUser() {
 	});
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // (8) Settings the compiler cannot see stay wide — the action input and the
 //     sign-in steps alike: a `boolean` emailPassword, a union authFlow, a
 //     wrapped pool, and `mfa.types` widened to `MfaFactor[]`.
-// ─────────────────────────────────────────────────────────────────────────────
 function unseenSettingsStayWide(flag: boolean, flow: 'USER_PASSWORD_AUTH' | 'USER_AUTH', factors: MfaFactor[]) {
 	const pwFlag = new Auth(scope, 'w-pw-flag', { emailPassword: flag });
 	const flowUnion = new Auth(scope, 'w-flow', { users: { authFlow: flow } });

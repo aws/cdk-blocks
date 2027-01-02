@@ -207,8 +207,6 @@ export function federationRoutePaths(options: ResolvedAuthOptions): FederationRo
 	};
 }
 
-// ── Responses ───────────────────────────────────────────────────────────────
-
 function sendJson(ctx: BlocksContext, status: number, body: unknown): void {
 	ctx.response.status = status;
 	ctx.response.headers.set('Content-Type', 'application/json');
@@ -292,8 +290,6 @@ function sendError(host: FederationRouteHost, ctx: BlocksContext, e: unknown): v
 	sendJson(ctx, err.status, { error: err.message, name: err.name });
 }
 
-// ── The callback dispatcher ─────────────────────────────────────────────────
-
 /** What the callback route does next. The `error` codes are on the wire for native SDKs. */
 type CallbackResult =
 	| { kind: 'server-exchange' }
@@ -326,10 +322,9 @@ function relayRedirect(relay: string, params: Record<string, string>): string {
  * Decide what a callback request is (`AuthOIDC`'s `handleCallbackDispatch`):
  * a `state` that is a relay envelope signed by this backend → relay,
  * re-validated against the current allowlist; otherwise a pending-auth cookie
- * → server-initiated; otherwise an error. (`AuthOIDC` checked the cookie
- * first, so a stale pending cookie — a web sign-in abandoned in the same
- * browser — broke a native relay; a server-initiated `state` is never an
- * envelope, so checking the envelope first is unambiguous.)
+ * → server-initiated; otherwise an error. Unlike in `AuthOIDC`, the envelope comes
+ * first: a stale pending cookie (a web sign-in abandoned in the same browser) must
+ * not break a native relay, and a server-initiated `state` is never an envelope.
  *
  * @internal
  */
@@ -428,8 +423,6 @@ async function dispatchCallback(host: FederationRouteHost, ctx: BlocksContext): 
 	return { kind: 'relay', redirectTo: relayRedirect(payload.relay, relayParams) };
 }
 
-// ── Request parsing ─────────────────────────────────────────────────────────
-
 async function jsonBody(ctx: BlocksContext): Promise<Record<string, unknown> | null> {
 	let raw: unknown;
 	try {
@@ -473,8 +466,6 @@ function landingWithState(path: string, appState: string | undefined): string {
 	url.searchParams.set('state', appState);
 	return `${url.pathname}${url.search}${url.hash}`;
 }
-
-// ── Mounting ────────────────────────────────────────────────────────────────
 
 /**
  * The `Auth` block id behind a registered callback / sign-out route handler,
@@ -524,7 +515,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 	const byId = new Map(host.providers.map((p) => [p.provider.id, p]));
 	const scope = host.scope;
 
-	// ── Sign-in kickoff (server-initiated) ─────────────────────────────────
 	for (const { provider, engine } of host.providers) {
 		new RawRoute(scope, `auth-signin-${provider.id}`, {
 			method: 'GET',
@@ -547,7 +537,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		});
 	}
 
-	// ── Callback (all providers, all transports) ───────────────────────────
 	new RawRoute(scope, 'auth-callback', {
 		method: 'GET',
 		path: paths.callback,
@@ -605,7 +594,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		},
 	});
 
-	// ── Sign-out ───────────────────────────────────────────────────────────
 	new RawRoute(scope, 'auth-signout', {
 		method: 'POST',
 		path: paths.signOut,
@@ -646,7 +634,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		},
 	});
 
-	// ── Sign-out landing (GET) ─────────────────────────────────────────────
 	// Cognito managed login's `/logout` redirects back to its `logout_uri` —
 	// `<origin><signOutPath>`, the URL the CDK layer registers on the hosted-UI
 	// client — with a GET. The session was already ended by the POST above, so
@@ -661,7 +648,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		},
 	});
 
-	// ── Browser-PKCE / native exchange ─────────────────────────────────────
 	new RawRoute(scope, 'auth-exchange', {
 		method: 'POST',
 		path: paths.exchange,
@@ -669,7 +655,7 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 			try {
 				// JSON only: a cross-site HTML form cannot send it, so a third-party
 				// page cannot sign the browser into the attacker's account (login CSRF).
-				// Every SDK (and the old browser client) sends application/json.
+				// Every SDK sends application/json.
 				if (!(ctx.request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
 					sendJson(ctx, 415, { error: 'Content-Type must be application/json' });
 					return;
@@ -716,7 +702,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		},
 	});
 
-	// ── Session read (the browser redirect client) ─────────────────────────
 	// Read-only, so a GET; a cross-origin page can read it only when the stack's
 	// CORS allowlist admits its origin, with credentials.
 	new RawRoute(scope, 'auth-session', {
@@ -736,7 +721,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		},
 	});
 
-	// ── Authorize parameters (browser PKCE GET; native relay POST) ─────────
 	for (const { provider, engine } of host.providers) {
 		const params = async (ctx: BlocksContext): Promise<PublicAuthorizeParams> => {
 			if (!engine.authorizeParams) {
@@ -819,7 +803,6 @@ function mountRoutes(host: FederationRouteHost, paths: FederationRoutePaths): vo
 		});
 	}
 
-	// ── Bearer refresh (native clients; opt-in) ────────────────────────────
 	if (bearerAuthEnabled(host.options)) {
 		const refresh = async (ctx: BlocksContext): Promise<void> => {
 			try {

@@ -108,10 +108,6 @@ const WHY = {
 		'Cognito custom attributes are permanent: "You can\'t remove or change a custom attribute after you add it … You also can\'t change its data type, mutability, or length constraints." Adding a new one is fine.',
 } as const;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Snapshots
-// ─────────────────────────────────────────────────────────────────────────────
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -280,10 +276,6 @@ export function parseSnapshot(input: unknown): PoolImmutables | undefined {
 function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
 	return Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Diff
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface DiffOptions {
 	/**

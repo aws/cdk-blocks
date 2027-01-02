@@ -3,8 +3,7 @@
 
 /**
  * The `auth.admin` surface — group membership and user lifecycle — built over
- * a {@link NativeAdminEngine}. Ported from `AuthCognito`'s `buildAdminSurface`
- * (both runtimes), with the engine-specific half moved behind the engine.
+ * a {@link NativeAdminEngine}.
  *
  * Owns: the runtime half of the `admin.actions` gate (403 before any engine
  * call), `custom:` prefixing of attributes, narrowing groups to the declared
@@ -138,7 +137,6 @@ export function buildAdminSurface<O extends AuthOptions>(deps: AdminDeps<O>): Ad
 	const pageOptions = (nextToken: string | undefined) => (nextToken === undefined ? {} : { nextToken });
 
 	return {
-		// ── GroupAdmin ───────────────────────────────────────────────────────
 		addUserToGroup: (username: string, group: GroupOf<O>, ...gate: AdminActionGate<O, 'groups'>) => {
 			void gate;
 			return run('groups', (n) => n.admin.addUserToGroup(username, group));
@@ -156,7 +154,6 @@ export function buildAdminSurface<O extends AuthOptions>(deps: AdminDeps<O>): Ad
 			return run('groups', (n) => allPages((token) => n.admin.listUsersInGroup(group, pageOptions(token))));
 		},
 
-		// ── LifecycleAdmin ───────────────────────────────────────────────────
 		createUser: (
 			username: string,
 			...rest: AdminActionGate<O, 'lifecycle', [init?: AdminCreateInit<O>]>

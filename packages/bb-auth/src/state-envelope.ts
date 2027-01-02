@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The versioned, HMAC-signed `state` envelope of the relay sign-in, ported
- * byte-for-byte from `bb-auth-oidc/src/state.ts`.
+ * The versioned, HMAC-signed `state` envelope of the relay sign-in.
  *
  * Wire format: `base64url(JSON(payload)) + '.' + base64url(HMAC-SHA256(body))`,
  * where `body` is the first segment. The payload is `{ v: 1, csrf, relay?, app? }`
