@@ -964,7 +964,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 | `KVStore` × 2 | DynamoDB | Conversations table + messages table |
 | `Realtime` | API Gateway WebSocket | Streaming chunks to connected clients |
 
-The streaming loop itself runs on a **Bedrock AgentCore Runtime** (provisioned by `AgentCoreRuntime` — not a composed BB). It's invoked via `InvokeAgentRuntime`, runs the loop for the length of the session (up to 8h), and publishes chunks over the Realtime BB above.
+The streaming loop itself runs on a **Bedrock AgentCore Runtime** (provisioned by `AgentCoreRuntime` — not a composed BB). It's invoked via `InvokeAgentRuntime`, runs the loop for the length of the session (up to 8h), and publishes chunks over the Realtime BB above. The runtime's log group (`/aws/bedrock-agentcore/runtimes/<runtime id>-DEFAULT`, which AgentCore creates on the first invocation) keeps logs for `defaults.logRetention` and is deleted with the stack, like the app handler's. Under `defaults.appIdentity` it is left to the platform: a shared account's permissions boundary only lets the app write to it.
 
 When `inferenceOnly: true`, the two `KVStore`s are skipped (no conversation persistence).
 

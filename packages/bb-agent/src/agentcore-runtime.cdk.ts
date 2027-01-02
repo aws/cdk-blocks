@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import { AgentCoreRuntime as AgentCoreRuntimeVersion, AgentRuntimeArtifact, Runtime } from 'aws-cdk-lib/aws-bedrockagentcore';
 import { Effect, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import { LogRetention } from 'aws-cdk-lib/aws-logs';
 import { getBlocksRoot, getConfigLocation, registerConfig, Scope } from '@aws-cdk-blocks/core/cdk';
 import { sourceScopedConditions } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
@@ -183,9 +184,47 @@ export class AgentCoreRuntime extends Scope {
 		this.runtime = runtime;
 		this.runtimeArn = runtime.agentRuntimeArn;
 
+		this.manageApplicationLogGroup(runtime);
+
 		// Expose THIS agent's runtime ARN to the Lambda runtime path so stream() can resolve it at
 		// call time. Per-agent (each agent has its own runtime), so it stays outside the shared guard.
 		registerConfig(this, `BB_AGENT_${props.agentFullId}_RUNTIME_ARN`, runtime.agentRuntimeArn);
+	}
+
+	/**
+	 * Give the runtime's application log group the stack's log retention, and delete it with the
+	 * stack, like the app handler's log group.
+	 *
+	 * AgentCore writes the loop's output to `/aws/bedrock-agentcore/runtimes/<runtime id>-DEFAULT`
+	 * and creates that group itself, on the runtime's first invocation, outside the stack and with
+	 * no expiry, so it outlived `destroy` and kept the loop's error messages indefinitely.
+	 *
+	 * `LogRetention` rather than a `LogGroup`, as for Realtime's execution logs: on a stack deployed
+	 * before this, AgentCore has already created the group, and a `LogGroup` of the same name would
+	 * fail the update with "already exists". `LogRetention` creates the group only when it's
+	 * missing, then sets its retention; on delete it removes the group.
+	 *
+	 * Skipped under `defaults.appIdentity`: a shared platform's permissions boundary allows only
+	 * writes to `/aws/bedrock-agentcore/runtimes/*` (the names can't carry the app's prefix, so
+	 * the platform can't let one app set retention on, or delete, another app's group), and the
+	 * synth-time isolation check would reject the delete grant. The platform owns that group's
+	 * retention there; an info says so.
+	 */
+	private manageApplicationLogGroup(runtime: Runtime): void {
+		if (this.defaults.appIdentity !== undefined) {
+			cdk.Annotations.of(this).addInfoV2(
+				'@aws-cdk-blocks/bb-agent:RuntimeLogGroupNotManaged',
+				'Under defaults.appIdentity the AgentCore Runtime log group (/aws/bedrock-agentcore/runtimes/<runtime id>-DEFAULT) ' +
+					"is not managed by the stack: the shared platform's permissions boundary only lets the app write to it. It keeps " +
+					"AgentCore's default retention (never expire) and stays after the stack is deleted unless the platform sets a retention for it.",
+			);
+			return;
+		}
+		new LogRetention(this, 'ApplicationLogRetention', {
+			logGroupName: runtime.applicationLogGroup.logGroupName,
+			retention: this.defaults.logRetention,
+			removalPolicy: cdk.RemovalPolicy.DESTROY,
+		});
 	}
 
 	/**
