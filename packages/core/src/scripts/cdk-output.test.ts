@@ -632,7 +632,7 @@ describe('runDestroyWithRetries failure dump', () => {
       },
       printRetainedOutput: () => events.push('DUMP'),
       listStacks: () => [],
-      emptyBuckets: async () => {},
+      emptyBuckets: async () => [],
       sleep: async () => {},
       retryDelays: [0],
     };
@@ -666,7 +666,7 @@ describe('runDestroyWithRetries failure dump', () => {
           throw aborted;
         },
         listStacks: () => [],
-        emptyBuckets: async () => {},
+        emptyBuckets: async () => [],
         sleep: async () => {},
         retryDelays: [0, 0],
       }),

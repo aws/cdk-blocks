@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,9 +10,11 @@ import type { CloudFormationClient } from '@aws-sdk/client-cloudformation';
 import type { S3Client } from '@aws-sdk/client-s3';
 
 import {
+	type DestroyRetryDeps,
 	destroyRetryClients,
 	edgeStacksBlockedByReplicas,
 	emptyBucket,
+	emptyUndeletedBuckets,
 	runDestroyWithRetries,
 	toDeleteObjects,
 	topLevelStackNodes,
@@ -131,6 +133,54 @@ describe('emptyBucket', () => {
 	});
 });
 
+describe('emptyUndeletedBuckets', () => {
+	it('returns only the buckets it emptied completely', async () => {
+		const failed = (bucket: string) => ({
+			EventId: bucket,
+			ResourceType: 'AWS::S3::Bucket',
+			ResourceStatus: 'DELETE_FAILED',
+			PhysicalResourceId: bucket,
+			ResourceStatusReason: 'The bucket you tried to delete is not empty',
+			ClientRequestToken: 'delete',
+		});
+		const StackEvents = [
+			...['emptied', 'locked', 'denied'].map(failed),
+			{
+				EventId: 'start',
+				ResourceType: 'AWS::CloudFormation::Stack',
+				LogicalResourceId: 'stackA',
+				ResourceStatus: 'DELETE_IN_PROGRESS',
+				ClientRequestToken: 'delete',
+			},
+			{ EventId: 'before' },
+		];
+		const deleted = new Set<string>();
+		const send: Send = async (cmd) => {
+			const { Bucket } = cmd.input;
+			if (Bucket === 'denied') throw new Error('Access Denied');
+			if (cmd.constructor.name === 'ListObjectVersionsCommand') {
+				return deleted.has(Bucket) ? {} : { Versions: [{ Key: 'a', VersionId: 'v1' }, { Key: 'b', VersionId: 'v1' }] };
+			}
+			// One of the two objects of `locked` is deleted.
+			if (Bucket === 'locked') return { Errors: [{ Key: 'b', Code: 'AccessDenied' }] };
+			deleted.add(Bucket);
+			return {};
+		};
+		const warn = mock.method(console, 'warn', () => {});
+		try {
+			const emptied = await emptyUndeletedBuckets(
+				[{ stackName: 'stackA' }],
+				new Map([['/stackA', 'before']]),
+				{ cfnFor: () => ({ send: async () => ({ StackEvents }) }) as unknown as CloudFormationClient, s3: { send } as unknown as S3Client },
+				'111111111111',
+			);
+			assert.deepStrictEqual(emptied, ['emptied']);
+		} finally {
+			warn.mock.restore();
+		}
+	});
+});
+
 // The sev2 fix is the wiring: on a destroy failure, buckets get emptied BEFORE
 // the retry. runDestroyWithRetries takes its side effects as deps so we can
 // exercise that ordering without spawning cdk.
@@ -150,6 +200,7 @@ describe('runDestroyWithRetries', () => {
 			},
 			emptyBuckets: async (stacks) => {
 				events.push(`empty:${stacks.map((st) => st.stackName).join(',')}`);
+				return [];
 			},
 			sleep: async () => {
 				events.push('sleep');
@@ -176,6 +227,7 @@ describe('runDestroyWithRetries', () => {
 			},
 			emptyBuckets: async (stacks) => {
 				emptied.push(stacks.map((st) => st.stackName).join(','));
+				return [];
 			},
 			sleep: async () => {},
 			retryDelays: [1, 1],
@@ -196,6 +248,7 @@ describe('runDestroyWithRetries', () => {
 			},
 			emptyBuckets: async () => {
 				emptied = true;
+				return [];
 			},
 			sleep: async () => {
 				slept = true;
@@ -215,7 +268,7 @@ describe('runDestroyWithRetries', () => {
 					throw new Error('still failing');
 				},
 				listStacks: () => [],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				sleep: async () => {},
 				retryDelays: [1, 1],
 			}),
@@ -232,7 +285,7 @@ describe('runDestroyWithRetries', () => {
 			await runDestroyWithRetries({
 				runDestroy: () => {},
 				listStacks: () => [],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				sleep: async () => {},
 			});
 		} finally {
@@ -249,7 +302,7 @@ describe('runDestroyWithRetries', () => {
 			await runDestroyWithRetries({
 				runDestroy: () => {},
 				listStacks: () => [],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				sleep: async () => {},
 				successLabel: 'Production stack',
 			});
@@ -258,6 +311,97 @@ describe('runDestroyWithRetries', () => {
 		}
 		assert.ok(logs.some((l) => l.includes('✅ Production stack destroyed!')), logs.join('\n'));
 		assert.ok(!logs.some((l) => l.includes('Sandbox')), 'must not log the sandbox label for a production destroy');
+	});
+});
+
+// CloudFormation tries a bucket only once the buckets that depend on it are gone, so of a chain
+// of full buckets each attempt reports, and each retry can empty, only the next one.
+describe('runDestroyWithRetries with full buckets', () => {
+	/** Destroys a stack that `blockers(attempt)` keeps from being deleted; the bucket step empties what it returns. */
+	async function destroy(blockers: (attempt: number) => string[] | undefined, extra: Partial<DestroyRetryDeps> = {}) {
+		let attempts = 0;
+		const sleeps: number[] = [];
+		const error = mock.method(console, 'error', () => {});
+		let failed = false;
+		try {
+			await runDestroyWithRetries({
+				runDestroy: () => {
+					attempts++;
+					// Ends a loop that would never stop.
+					if (attempts <= 20 && blockers(attempts)) throw new Error('delete failed');
+				},
+				listStacks: () => [{ stackName: 'stackA' }],
+				emptyBuckets: async () => blockers(attempts) ?? [],
+				sleep: async (ms) => {
+					sleeps.push(ms);
+				},
+				...extra,
+			});
+		} catch {
+			failed = true;
+		} finally {
+			error.mock.restore();
+		}
+		return { attempts, sleeps, failed };
+	}
+
+	for (const length of [3, 5]) {
+		it(`deletes a chain of ${length} buckets, one more per attempt`, async () => {
+			const result = await destroy((attempt) => (attempt <= length ? [`bucket-${attempt}`] : undefined));
+			assert.deepStrictEqual(result, { attempts: length + 1, sleeps: Array(length).fill(60_000), failed: false });
+		});
+	}
+
+	it('stops after the ordinary retries on a bucket that fills again', async () => {
+		const result = await destroy(() => ['refilled']);
+		assert.deepStrictEqual(result, { attempts: 4, sleeps: [60_000, 60_000, 120_000], failed: true });
+	});
+
+	it('keeps the attempts and delays of a failure for which no bucket was emptied', async () => {
+		const result = await destroy(() => []);
+		assert.deepStrictEqual(result, { attempts: 3, sleeps: [60_000, 120_000], failed: true });
+	});
+
+	it('empties no bucket after the last attempt', async () => {
+		let attempt = 0;
+		const emptiedAfter: number[] = [];
+		const result = await destroy(() => [], {
+			beforeAttempt: async () => {
+				attempt++;
+			},
+			emptyBuckets: async () => {
+				emptiedAfter.push(attempt);
+				return [];
+			},
+		});
+		assert.strictEqual(result.attempts, 3);
+		assert.deepStrictEqual(emptiedAfter, [1, 2]);
+	});
+
+	it('gives a bucket emptied after a throttled attempt no further extra retry', async () => {
+		const result = await destroy(() => ['refilled'], {
+			isThrottled: async (_stacks, _since, previousFailureAt) => previousFailureAt === undefined,
+			random: () => 0.5,
+		});
+		assert.deepStrictEqual(result, { attempts: 4, sleeps: [45_000, 60_000, 120_000], failed: true });
+	});
+
+	it('stops a chain of buckets once the time for throttled retries is used up', async () => {
+		let time = 0;
+		const result = await destroy((attempt) => [`bucket-${attempt}`], {
+			beforeAttempt: async () => {
+				time += 5 * 60_000;
+			},
+			isThrottled: async (_stacks, _since, previousFailureAt) => previousFailureAt === undefined,
+			sleep: async (ms) => {
+				time += ms;
+			},
+			now: () => time,
+			random: () => 0.5,
+		});
+		// The first failure is at 5 min, the fifth at 28.75 min: more than the 20 min budget later.
+		assert.strictEqual(result.attempts, 5);
+		assert.strictEqual(result.failed, true);
 	});
 });
 
@@ -398,6 +542,7 @@ describe('runDestroyWithRetries with a Lambda@Edge stack', () => {
 				listStacks: () => stacks,
 				emptyBuckets: async () => {
 					emptied = true;
+					return [];
 				},
 				edgeReplicaBlocked: async (given, attemptStartedAt) => {
 					assert.ok(attemptStartedAt > 0 && attemptStartedAt <= Date.now());
@@ -429,7 +574,7 @@ describe('runDestroyWithRetries with a Lambda@Edge stack', () => {
 					throw new Error('failed');
 				},
 				listStacks: () => stacks,
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				edgeReplicaBlocked: async () => ['edge-lambda-stack-c8abc'],
 				sleep: async () => {},
 				rerunCommand: 'npm run destroy',
@@ -453,7 +598,7 @@ describe('runDestroyWithRetries with a Lambda@Edge stack', () => {
 					if (attempts === 1) throw new Error('failed');
 				},
 				listStacks: () => stacks,
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				edgeReplicaBlocked,
 				sleep: async () => {},
 				retryDelays: [1],

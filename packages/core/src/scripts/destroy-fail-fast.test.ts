@@ -78,7 +78,7 @@ describe('destroy fails fast on a deterministic error', () => {
 					listed++;
 					return [{ stackName: 's' }];
 				},
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				sleep: async (ms) => {
 					sleeps.push(ms);
 				},
@@ -119,7 +119,7 @@ describe('destroy fails fast on a deterministic error', () => {
 					throw new Error('bucket not empty');
 				},
 				listStacks: () => [],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				sleep: async () => {},
 				deterministicFailure: () => undefined,
 			}),
