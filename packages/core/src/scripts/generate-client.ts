@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDispatchableExport } from '../rpc-dispatch.js';
+
+const realtimeMiddlewareExports = new Map([
+	['@aws-cdk-blocks/bb-realtime/mock-middleware', 'aws-cdk-blocks/realtime/mock-middleware'],
+	['@aws-cdk-blocks/bb-realtime/aws-middleware', 'aws-cdk-blocks/realtime/aws-middleware'],
+]);
 
 /**
  * Generate browser-safe client code from backend exports.
@@ -37,7 +43,20 @@ export async function generateClientCode(foundationPath: string): Promise<string
 
 	imports.add(`import { ApiNamespaceClient as __BLOCKS_ApiNamespaceClient__ } from 'aws-cdk-blocks/client';`);
 
+	const resolveFromApp = createRequire(pathToFileURL(foundationPath)).resolve;
 	for (const specifier of middleware) {
+		const umbrellaExport = realtimeMiddlewareExports.get(specifier);
+		if (umbrellaExport) {
+			try {
+				resolveFromApp(umbrellaExport);
+				imports.add(`import '${umbrellaExport}';`);
+				continue;
+			} catch (error) {
+				// An older umbrella package may lack the middleware subpath.
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code !== 'MODULE_NOT_FOUND' && code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+			}
+		}
 		imports.add(`import '${specifier}';`);
 	}
 

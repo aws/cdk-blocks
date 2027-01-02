@@ -135,4 +135,6 @@ Node: the package task runner, and your CDK entry file.
 |---|---|
 | `aws-cdk-blocks/run` | the side-effect `node -e` task entry of 1.0.0 scripts; package scripts call the `cdk-blocks` bin |
 | `aws-cdk-blocks/vendorize` | the `npm run vendorize` implementation |
+| `aws-cdk-blocks/realtime/mock-middleware` | the generated Realtime client imports this middleware for local development |
+| `aws-cdk-blocks/realtime/aws-middleware` | the generated Realtime client imports this middleware for AWS deployments |
 | `aws-cdk-blocks/docs/*` | these docs |
