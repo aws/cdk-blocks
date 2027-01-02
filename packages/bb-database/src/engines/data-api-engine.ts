@@ -146,6 +146,22 @@ export function toField(value: unknown): Field {
 
 const JSON_TYPE_NAMES = new Set(['json', 'jsonb']);
 const JSON_ARRAY_TYPE_NAMES = new Set(['_json', '_jsonb']);
+// Integer columns: with `longReturnType: 'STRING'` the service returns their values as text.
+const INTEGER_TYPE_NAMES = new Set(['int2', 'int4', 'int8', 'oid', 'smallserial', 'serial', 'bigserial']);
+const INTEGER_ARRAY_TYPE_NAMES = new Set(['_int2', '_int4', '_int8']);
+
+// An integer as text becomes a number in the safe range and a BigInt past it, as PGlite and pg-engine return it.
+// Text that is not an integer stays as it is, so one odd row does not fail a query.
+function parseInteger(raw: string): number | bigint | string {
+	let big: bigint;
+	try {
+		big = BigInt(raw);
+	} catch {
+		return raw;
+	}
+	const num = Number(big);
+	return Number.isSafeInteger(num) ? num : big;
+}
 
 // A value the server returned as json is JSON; text that is not stays as it is, so one odd row does not fail a query.
 function parseJson(raw: string): unknown {
@@ -160,7 +176,8 @@ function parseJson(raw: string): unknown {
 function fromArrayValue(array: ArrayValue, typeName?: string): unknown[] {
 	if (array.stringValues !== undefined) {
 		const json = typeName !== undefined && JSON_ARRAY_TYPE_NAMES.has(typeName);
-		return array.stringValues.map((v) => (v === null ? null : json ? parseJson(v) : v));
+		const integer = typeName !== undefined && INTEGER_ARRAY_TYPE_NAMES.has(typeName);
+		return array.stringValues.map((v) => (v === null ? null : json ? parseJson(v) : integer ? parseInteger(v) : v));
 	}
 	if (array.longValues !== undefined) return array.longValues.map((v) => (v === null ? null : Number(v)));
 	if (array.doubleValues !== undefined) return array.doubleValues.map((v) => v);
@@ -174,14 +191,19 @@ function fromArrayValue(array: ArrayValue, typeName?: string): unknown[] {
 /**
  * A Data API field as a JavaScript value. `typeName` is the column's type from the result metadata: a `json` or
  * `jsonb` column arrives as text and is parsed, and an array column becomes an array.
+ *
+ * The engine asks for `longReturnType: 'STRING'`, so an integer column (`int2`, `int4`, `int8`, `oid`,
+ * `smallserial`, `serial`, `bigserial` and the `_int2`, `_int4`, `_int8` arrays) arrives as text. It becomes a number when it
+ * is a safe integer and a `BigInt` past ±2^53, as it does locally, instead of a number the service rounded. A
+ * `longValue` still becomes a number.
  */
 export function fromField(field: Field, typeName?: string): unknown {
 	if (field.isNull) return null;
 	if (field.arrayValue !== undefined) return fromArrayValue(field.arrayValue, typeName);
 	if (field.stringValue !== undefined) {
-		return typeName !== undefined && JSON_TYPE_NAMES.has(typeName)
-			? parseJson(field.stringValue)
-			: field.stringValue;
+		if (typeName !== undefined && JSON_TYPE_NAMES.has(typeName)) return parseJson(field.stringValue);
+		if (typeName !== undefined && INTEGER_TYPE_NAMES.has(typeName)) return parseInteger(field.stringValue);
+		return field.stringValue;
 	}
 	if (field.longValue !== undefined) return Number(field.longValue);
 	if (field.doubleValue !== undefined) return field.doubleValue;
@@ -337,6 +359,8 @@ export class DataApiEngine extends CountedEngine implements RowCountingEngine {
 			sql: text,
 			parameters,
 			includeResultMetadata: true,
+			// A bigint past ±2^53 would come back as a rounded number; as text, fromField keeps every digit.
+			resultSetOptions: { longReturnType: 'STRING' },
 			...(transactionId !== undefined ? { transactionId } : {}),
 		});
 	}

@@ -38,6 +38,30 @@ export const api = new ApiNamespace(scope, 'api', () => ({
 		return { rowCount, label: row?.label ?? null, n: row?.n ?? null };
 	},
 
+	/**
+	 * Integers through the Data API, past 2^53 and in the other forms a query returns them: each value with its
+	 * JS type, as text (a BigInt does not serialize to JSON). `text` is the server's own text of the value.
+	 * The literal has no `2^53`: that is a `double precision`, which rounds before the cast.
+	 */
+	async bigints() {
+		const row = await main.queryOne<Record<'text' | 'big' | 'small' | 'list' | 'count' | 'oid' | 'domain', unknown>>(
+			sql`SELECT 9007199254740993::bigint::text AS text, 9007199254740993::bigint AS big, 7::bigint AS small,
+				ARRAY[7, 9007199254740993::bigint] AS list, (SELECT count(*) FROM (VALUES (1), (2)) AS v) AS count,
+				7::oid AS oid, 9007199254740993::big_id AS domain`,
+		);
+		if (!row) return null;
+		const typed = (v: unknown) => `${typeof v}:${String(v)}`;
+		return {
+			text: row.text,
+			big: typed(row.big),
+			small: typed(row.small),
+			list: Array.isArray(row.list) ? row.list.map(typed) : typed(row.list),
+			count: typed(row.count),
+			oid: typed(row.oid),
+			domain: typed(row.domain),
+		};
+	},
+
 	/** A write to and a read of the table that the new migration file creates. */
 	async addNote(id: string, body: string) {
 		await main.execute(sql`INSERT INTO notes (id, body) VALUES (${id}, ${body})`);

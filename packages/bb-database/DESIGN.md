@@ -369,6 +369,7 @@ PostgreSQL allows the switch only when the connection role is a member of the ro
 - A commit that fails is followed by a rollback. A commit that did not reach the server would otherwise leave the transaction open, with its locks, until the service ends it.
 - The service ends a statement after 45 seconds. The migration runner has no way around that limit, so a statement that needs longer is not for a migration file here.
 - Parameters and results have the forms that `Database` of `@aws-blocks/bb-data` gave them, so an app that moves from that block reads the same values.
+- A statement asks for `longReturnType: 'STRING'`, so the service returns integer columns as text and does not round a `bigint` past ±2^53. The engine turns that text into a `number`, or a `BigInt` beyond ±2^53, as PGlite and `pg-engine.ts` do. A `timestamp` or `timestamptz` column still comes back as text (UTC, with no offset), as it did in the earlier block, not as a `Date`.
 
 **The cluster of the earlier block.** `LegacyDatabaseCluster` declares the Aurora cluster of `Database` in `@aws-blocks/bb-data` 0.5.0. `src/legacy/aurora-infra.ts` is that release's infrastructure function, without its migration function, and `src/legacy/aurora-cluster.ts` is how that release turned its options into the function's arguments. Both files are frozen. The construct has the id and the scope of the earlier `Database`, so every logical id is the one in the deployed stack, and CloudFormation changes none of the resources.
 
@@ -452,6 +453,7 @@ Provisioned clusters:
 | 3,000-row and 10 MiB transaction limits (`dsql` only) | Enforced by `RulesEngine`, cascades counted, size approximated | Enforced by DSQL (`54000`). Both are reported as `TransactionRowLimitExceeded` |
 | `simulateConflict()` | Available | Throws |
 | `bigint` results | PGlite returns a `number`, or a `BigInt` beyond ±2^53 | `pg` returns a string. `pg-engine.ts` installs a parser that matches PGlite |
+| `bigint` and `timestamp` results through the RDS Data API (`LegacyDatabaseCluster`, `fromExisting({ dataApi })`) | A `bigint` is a `number`, or a `BigInt` beyond ±2^53. A `timestamp` is a `Date` | The engine asks for `longReturnType: 'STRING'` and parses a `bigint` as PGlite does. A `timestamp` or `timestamptz` is text (section 7) |
 | An `ApiError` or a branded AWS CDK Blocks error thrown inside `transaction()` | Passes through unchanged after the rollback | Same |
 | A statement on the block inside its own `transaction()` callback | Runs in the transaction | Same |
 | Another block on the same cluster, a nested `transaction()`, or a Kysely transaction, called inside a `transaction()` callback | A savepoint of the open transaction: it sees the open transaction's writes and rolls back with it | Runs on its own connection and commits on its own |

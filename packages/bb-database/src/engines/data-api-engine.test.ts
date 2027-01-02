@@ -110,6 +110,33 @@ describe('Data API engine: parameters and values', () => {
 		assert.deepStrictEqual(fromField({ arrayValue: { longValues: [1, 2] } }, '_int4'), [1, 2]);
 		assert.deepStrictEqual(fromField({ blobValue: new Uint8Array([97, 98]) }, 'bytea'), Buffer.from('ab'));
 	});
+
+	test('fromField returns a BigInt for an int8 beyond the safe range', () => {
+		assert.strictEqual(fromField({ stringValue: '9007199254740993' }, 'int8'), 9007199254740993n);
+		assert.strictEqual(fromField({ stringValue: '-9007199254740993' }, 'int8'), -9007199254740993n);
+	});
+
+	test('fromField returns a number for an int8 string in the safe range', () => {
+		assert.strictEqual(fromField({ stringValue: '9007199254740991' }, 'int8'), 9007199254740991);
+		assert.strictEqual(fromField({ stringValue: '42' }, 'int4'), 42);
+		assert.strictEqual(fromField({ stringValue: '-7' }, 'int2'), -7);
+		for (const type of ['smallserial', 'serial', 'bigserial', 'oid']) {
+			assert.strictEqual(fromField({ stringValue: '3' }, type), 3, type);
+		}
+		assert.strictEqual(fromField({ stringValue: '42' }, 'text'), '42');
+	});
+
+	test('fromField converts _int8 stringValues arrays', () => {
+		assert.deepStrictEqual(fromField({ arrayValue: { stringValues: ['1', '9007199254740993'] } }, '_int8'), [
+			1,
+			9007199254740993n,
+		]);
+		assert.deepStrictEqual(fromField({ arrayValue: { stringValues: ['1', '2'] } }, '_int4'), [1, 2]);
+		assert.deepStrictEqual(
+			fromField({ arrayValue: { arrayValues: [{ stringValues: ['5'] }, { stringValues: ['6'] }] } }, '_int2'),
+			[[5], [6]],
+		);
+	});
 });
 
 describe('Data API engine: statements', () => {
@@ -140,7 +167,7 @@ describe('Data API engine: statements', () => {
 					{ name: 'id', typeName: 'int4' },
 					{ name: 'doc', typeName: 'jsonb' },
 				],
-				records: [[{ longValue: 1 }, { stringValue: '{"k":"v"}' }]],
+				records: [[{ stringValue: '1' }, { stringValue: '{"k":"v"}' }]],
 			},
 		]);
 		const rows = await engine.query('SELECT id, doc FROM t WHERE id = $1', [1]);
@@ -154,9 +181,18 @@ describe('Data API engine: statements', () => {
 					sql: 'SELECT id, doc FROM t WHERE id = :p1',
 					parameters: [{ name: 'p1', value: { longValue: 1 } }],
 					includeResultMetadata: true,
+					resultSetOptions: { longReturnType: 'STRING' },
 				},
 			},
 		]);
+	});
+
+	test('statement requests longReturnType STRING', async () => {
+		const { engine, calls } = stubClient([
+			{ columnMetadata: [{ name: 'v', typeName: 'int8' }], records: [[{ stringValue: '9007199254740993' }]] },
+		]);
+		assert.deepStrictEqual(await engine.query('SELECT 9007199254740993::bigint AS v'), [{ v: 9007199254740993n }]);
+		assert.deepStrictEqual(calls[0].input.resultSetOptions, { longReturnType: 'STRING' });
 	});
 
 	test('the row count is the rows the statement changed, with or without RETURNING', async () => {

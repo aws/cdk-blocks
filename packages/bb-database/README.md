@@ -94,7 +94,7 @@ A `DatabaseCluster` has no methods; pass it as a `Database`'s `cluster`. `Databa
 
 `sql` is a tagged template. Every `${value}` becomes a bound parameter, never string interpolation. Table and column names cannot be parameters.
 
-`bigint` values (identity columns, `count(*)`, `sum()` over integers) come back as JavaScript numbers, locally and on DSQL. A value outside the safe-integer range comes back as a `BigInt`. JSON cannot serialize a `BigInt`, so an `ApiNamespace` method that returns one fails at the RPC serializer. Cast the column in the query: `::text`, or `::float8` if you accept the precision loss.
+`bigint` values (identity columns, `count(*)`, `sum()` over integers) come back as JavaScript numbers, locally, on DSQL and on Aurora, including through the RDS Data API. A value outside the safe-integer range comes back as a `BigInt`. JSON cannot serialize a `BigInt`, so an `ApiNamespace` method that returns one fails at the RPC serializer. Cast the column in the query: `::text`, or `::float8` if you accept the precision loss.
 
 **Runtime only.** Construct the block at module scope. Call the data methods only inside an `ApiNamespace` method, a `RawRoute` handler, a job handler, or a runtime script. Top-level code also runs during CDK synth, where every data method throws. Every `ApiNamespace` method is a public endpoint, so gate it with `await auth.requireAuth(context)` from an auth block.
 
@@ -588,7 +588,7 @@ const recent = await kysely.selectFrom('orders').select(['id', 'total']).where('
 
 Statements run through the same engine as `query()`: they use the block's schema, the same DML-only access and the errors under [Errors](#errors). Create the Kysely instance at module scope; it is safe during CDK synth. Plugins and logging are options of Kysely.
 
-- **Types.** Declare the tables yourself, or generate them from the block's migration files: `npm run db -- types --block <id>` writes one `Tables` interface (see [Command line](#command-line)). A `bigint` column is a `number`, a `numeric` column is a `string` and a `timestamp` column is a `Date`, locally and on AWS.
+- **Types.** Declare the tables yourself, or generate them from the block's migration files: `npm run db -- types --block <id>` writes one `Tables` interface (see [Command line](#command-line)). A `bigint` column is a `number`, a `numeric` column is a `string` and a `timestamp` column is a `Date`, locally and on AWS. Through the RDS Data API (`LegacyDatabaseCluster` or `fromExisting({ dataApi })`), a `timestamp` or `timestamptz` column comes back as text, the form `Database` of `@aws-blocks/bb-data` gave it, not as a `Date`.
 - **Transactions.** Inside a Kysely transaction, run every statement on `trx`. A statement on the block or on the root Kysely instance is not part of that transaction: on AWS it runs on another connection, and in local mode it fails after five seconds. A Kysely statement inside the block's `transaction()` callback runs in that transaction.
 - **Errors.** An error that the callback of a Kysely transaction throws reaches the caller as thrown; the block does not change it to `TransactionFailed`. A Kysely transaction is not re-run on a conflict, so on a `dsql` cluster use `transaction(fn, { retryOnConflict: true })` for work that can conflict.
 - **`dsql` clusters.** Isolation levels and savepoints are not available.
