@@ -4,18 +4,29 @@
 // DSQL rejects a schema-level grant on `public` (a system entity): the deploy that pinned this ran
 // `GRANT USAGE ON SCHEMA "public"`.
 import assert from 'node:assert';
-import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, type TestContext, test } from 'node:test';
+import { S3Client } from '@aws-sdk/client-s3';
+import type { CloudFormationCustomResourceEvent } from 'aws-lambda';
 import { sql } from '../common/sql.js';
-import { APP_ROLE_PLACEHOLDER } from '../constants.js';
+import { APP_ROLE_PLACEHOLDER, CLUSTER_ENV, MIGRATION_JOB_WAIT_MINUTES } from '../constants.js';
+import { PgEngine } from '../engines/pg-engine.js';
 import { serializationConflict } from '../errors.js';
 import { DatabaseCore } from '../runtime/index.js';
 import { registerInternalAccess } from '../runtime/internal.js';
 import { roleDatabase } from '../runtime/scoped.js';
+import { fakeClock } from '../test-support/fake-clock.js';
 import { ROLE_TODOS } from '../test-support/fixtures.js';
 import { PgliteSession } from '../test-support/pglite-session.js';
 import { RecordingEngine } from '../test-support/recording-engine.js';
 import { ScriptedEngine } from '../test-support/scripted-engine.js';
-import { ensureAppRole, grantAppRole, isRetryableMigrationError, migrateCluster } from './migration-lambda.js';
+import {
+	ensureAppRole,
+	grantAppRole,
+	handler,
+	isComplete,
+	isRetryableMigrationError,
+	migrateCluster,
+} from './migration-lambda.js';
 
 const ARN = 'arn:aws:iam::123:role/app';
 
@@ -277,5 +288,79 @@ describe('migrateCluster while a DSQL job runs', () => {
 			'GRANT SELECT, INSERT, UPDATE, DELETE ON "public"."t" TO "blocks_app_x"',
 		);
 		assert.ok(last > engine.statements.indexOf('GRANT SELECT ON t TO "blocks_app_x"'));
+	});
+
+	test('a retry after a lost connection keeps the deadline of the job wait', async (t) => {
+		const engine = new DsqlCluster();
+		const clock = fakeClock(t, (now) => {
+			if (now === 2000)
+				engine.failOn.set(
+					/^SELECT status, details FROM sys\.jobs/,
+					new Error('Connection terminated unexpectedly'),
+				);
+		});
+		const role = { dbRole: 'blocks_app_x', appRoleArn: ARN };
+		const files = { '001_t.sql': 'CREATE TABLE t (id TEXT PRIMARY KEY, n INT);\nCREATE INDEX ASYNC t_n ON t (n);' };
+		assert.strictEqual(await migrateCluster(engine, 'dsql', files, role, 'public', 5000), false);
+		assert.strictEqual(engine.failOn.size, 0, 'the connection was lost during the wait');
+		assert.strictEqual(clock.now, 5000);
+		assert.strictEqual(engine.statements.filter((s) => s.startsWith('CREATE INDEX ASYNC')).length, 1);
+	});
+});
+
+describe('the migration functions while a DSQL job outlives the first invocation', () => {
+	const event: CloudFormationCustomResourceEvent = {
+		RequestType: 'Create',
+		ServiceToken: 'token',
+		ResponseURL: 'https://example.com',
+		StackId: 'stack',
+		RequestId: 'request',
+		LogicalResourceId: 'Migrations',
+		ResourceType: 'AWS::CloudFormation::CustomResource',
+		ResourceProperties: {
+			ServiceToken: 'token',
+			dbRole: 'blocks_app_x',
+			appRoleArn: ARN,
+			migrationsBucket: 'bucket',
+			migrationsKey: 'key',
+		},
+	};
+
+	// The functions build their own engine and read the files from S3; both are answered from here.
+	function deployed(t: TestContext): DsqlCluster {
+		const cluster = new DsqlCluster();
+		const environment = {
+			[CLUSTER_ENV.kind]: 'dsql',
+			[CLUSTER_ENV.endpoint]: 'x',
+			[CLUSTER_ENV.region]: 'us-east-1',
+		};
+		const original = { ...process.env };
+		Object.assign(process.env, environment);
+		t.after(() => {
+			process.env = original;
+		});
+		const files = { '001_t.sql': 'CREATE TABLE t (id TEXT PRIMARY KEY, n INT);\nCREATE INDEX ASYNC t_n ON t (n);' };
+		t.mock.method(S3Client.prototype, 'send', async () => ({
+			Body: { transformToString: async () => JSON.stringify(files) },
+		}));
+		const methods = ['query', 'execute', 'beginTransaction', 'executeInTransaction', 'commitTransaction'] as const;
+		for (const method of methods) t.mock.method(PgEngine.prototype, method, cluster[method].bind(cluster));
+		return cluster;
+	}
+
+	test('the first invocation waits for the job until its limit', async (t) => {
+		deployed(t);
+		const clock = fakeClock(t);
+		const result = await handler(event);
+		assert.strictEqual(result.Data?.migrationsComplete, 'false');
+		assert.strictEqual(clock.now, MIGRATION_JOB_WAIT_MINUTES * 60 * 1000);
+	});
+
+	test('a poll reads the job once and does not wait', async (t) => {
+		const cluster = deployed(t);
+		const clock = fakeClock(t);
+		assert.deepStrictEqual(await isComplete(event), { IsComplete: false });
+		assert.strictEqual(clock.now, 0);
+		assert.strictEqual(cluster.statements.filter((s) => s.startsWith('SELECT status, details')).length, 1);
 	});
 });

@@ -9,6 +9,7 @@ import {
 	CLUSTER_ENV,
 	DEFAULT_SCHEMA,
 	isClusterType,
+	MIGRATION_JOB_WAIT_MINUTES,
 	quoteIdent,
 	searchPathFor,
 } from '../constants.js';
@@ -239,7 +240,8 @@ async function migrateExternal(props: MigrationProperties): Promise<boolean> {
  * The app role is created and mapped to IAM before the plan runs, so a migration can grant to it, and gets its
  * grants on the schema's objects after the plan has finished, when the tables exist. Both halves are
  * idempotent: an invocation that resumes a file after a failure, or that polls a DSQL job (`false`: the plan
- * is waiting), runs the first half again and finds the role in place.
+ * is waiting), runs the first half again and finds the role in place. `waitForJobsUntil` (epoch milliseconds) is
+ * the runner's: every retry of the run keeps it.
  */
 export async function migrateCluster(
 	engine: DatabaseEngine,
@@ -247,12 +249,15 @@ export async function migrateCluster(
 	files: Record<string, string> | undefined,
 	role: { dbRole: string; appRoleArn: string },
 	schemaName: string,
+	waitForJobsUntil?: number,
 ): Promise<boolean> {
 	await withRetry(() => ensureAppRole(engine, kind, role.dbRole, role.appRoleArn));
 	if (files) {
 		// A dsql file was linted at synth; the dsql-lint binary is not deployed with the Lambda.
 		const plan = buildMigrationPlan(files, kind, quoteIdent(role.dbRole));
-		const result = await withRetry(() => runMigrationPlan(engine, plan, { schemaName, boundToInvocation: true }));
+		const result = await withRetry(() =>
+			runMigrationPlan(engine, plan, { schemaName, boundToInvocation: true, waitForJobsUntil }),
+		);
 		console.log('[bb-database] Applied:', result.applied.length ? result.applied : '(none pending)');
 		if (result.waitingOn) {
 			console.log(
@@ -268,7 +273,7 @@ export async function migrateCluster(
 	return true;
 }
 
-async function migrateBlock(props: MigrationProperties): Promise<boolean> {
+async function migrateBlock(props: MigrationProperties, waitForJobsUntil?: number): Promise<boolean> {
 	if (process.env[CLUSTER_ENV.kind] === 'external') return migrateExternal(props);
 	const schemaName = props.schemaName || DEFAULT_SCHEMA;
 	const cluster = readClusterEnv();
@@ -280,7 +285,8 @@ async function migrateBlock(props: MigrationProperties): Promise<boolean> {
 			props.migrationsBucket && props.migrationsKey
 				? await loadMigrationsAsset(props.migrationsBucket, props.migrationsKey)
 				: undefined;
-		return await migrateCluster(engine, cluster.kind, files, { dbRole, appRoleArn }, schemaName);
+		const role = { dbRole, appRoleArn };
+		return await migrateCluster(engine, cluster.kind, files, role, schemaName, waitForJobsUntil);
 	} finally {
 		await engine.destroy().catch((e) => console.error('[bb-database] engine cleanup failed', e));
 	}
@@ -296,12 +302,14 @@ export const handler = async (
 	// Deleting a block retains its schema under the cluster's removal policy.
 	if (event.RequestType === 'Delete') return { PhysicalResourceId: event.PhysicalResourceId || physicalId };
 
-	const complete = await migrateBlock(props);
+	const complete = await migrateBlock(props, Date.now() + MIGRATION_JOB_WAIT_MINUTES * 60 * 1000);
 	return { PhysicalResourceId: physicalId, Data: { migrationsComplete: String(complete) } };
 };
 
 export const isComplete = async (event: IsCompleteEvent): Promise<{ IsComplete: boolean }> => {
 	if (event.RequestType === 'Delete' || event.Data?.migrationsComplete === 'true') return { IsComplete: true };
 	const props = (event.ResourceProperties ?? {}) as MigrationProperties;
+	// No job wait here: CDK's waiter limits the number of polls, not the time, so longer polls would run past
+	// CloudFormation's limit.
 	return { IsComplete: await migrateBlock(props) };
 };
