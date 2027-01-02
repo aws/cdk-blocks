@@ -24,12 +24,16 @@
  * blob records the chunk counts so the function reads a known, small number of
  * keys per request.
  */
+import { createHash } from 'node:crypto';
+import { Annotations } from 'aws-cdk-lib';
+import type { IConstruct } from 'constructs';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import { VIEWER_IP_JS } from './forwarded_headers.js';
+import { FILE_LIST_KEY_PREFIX } from './kv_file_list.js';
 import { buildHostingPlan, dropsQuery } from '../plan/hosting-plan.js';
 import { toTerseRows } from '../plan/route-table.js';
-import type { HostingPlan, RedirectRule } from '../plan/types.js';
+import type { HostingPlan, RedirectRule, RouteEntry } from '../plan/types.js';
 import { SKEW_COOKIE, SKEW_COOKIE_HOST } from './skew_cookie.js';
 
 // The pure routing helpers moved to the service-agnostic plan layer (so every
@@ -75,13 +79,15 @@ export const ORIGIN_ID = {
 export const IMAGE_ACCEPT_CACHE_KEY_HEADER = 'x-blocks-image-accept';
 
 /** Route kind markers stored in the KVS route table (kept terse for size). */
-type RouteKind = 's' | 'c' | 'i'; // static(S3) | compute(server) | image
+type RouteKind = 's' | 'f' | 'c' | 'i'; // static(S3) | static, else compute | compute(server) | image
 
 /** Max bytes per KVS value (AWS hard limit is 1 KB; stay safely under). */
 const MAX_VALUE_BYTES = 900;
 
 type BuildKvsInput = {
   manifest: DeployManifest;
+  /** Every file of the build, as a decoded path from its root (see {@link renderKvsEntries}). Default: none. */
+  files?: readonly string[];
   buildId: string;
   /** Whether the deploy has a server (compute) origin. */
   hasServer: boolean;
@@ -160,6 +166,16 @@ const KVS_BUDGET = {
   maxChunksPerTable: 64,
 } as const;
 
+/**
+ * Max bytes of the file list (see {@link listFallbackFiles}). It is part of
+ * the CloudFormation template (1 MB), and an update sends the old and the new
+ * list to the {@link KvKeys} handler in one event (1 MB).
+ */
+const MAX_FILE_LIST_BYTES = 100_000;
+
+/** Bytes of one file in the list: a separator, and 40 bits as base64url. */
+const FILE_TAG_BYTES = 8;
+
 const byteLen = (s: string): number => Buffer.byteLength(s, 'utf8');
 
 /**
@@ -182,6 +198,124 @@ const chunkRows = (rows: unknown[]): string[] => {
   return chunks;
 };
 
+/** The files of a build under its static entries with a server fallback (see {@link listFallbackFiles}). */
+export type FallbackFiles = {
+  /** The entries to render: the ones in `dropped` without their fallback. */
+  readonly entries: RouteEntry[];
+  /** The patterns that hold too many files for the list. */
+  readonly dropped: string[];
+  /** The list's KeyValueStore entries: `f:<buildId>:<version>:<n>`, then `f:<buildId>` ({@link index}). */
+  readonly keys: Record<string, string>;
+  /** `[version, bucket count]` of the list; absent when no entry has a fallback. */
+  readonly index?: readonly [string, number];
+};
+
+/**
+ * List the files {@link FIND_FILE_JS} looks up, so an edge function sends a
+ * request under a static entry with a server fallback to S3 only for a file of
+ * the build.
+ *
+ * The list is hash buckets. A file's id is its URL without a trailing slash: a
+ * directory index (`/blog/index.html`) is `/blog`. The id's SHA-256 names its
+ * bucket (first 32 bits, modulo the bucket count) and its tag in it (the next
+ * 40 bits, base64url), after a `;` for a directory index or a `,` for any other
+ * file. A lookup reads one bucket, whatever the number of files. The keys carry
+ * a hash of the list, so a deploy that keeps its build id writes the new list
+ * beside the one in use.
+ *
+ * Over {@link MAX_FILE_LIST_BYTES}, the folders with the most files lose their
+ * fallback until the rest fits, each with the row of its own URL (`/blog` and
+ * `/blog/*`). They stay static: not every server has a copy of the files.
+ *
+ * @param entries the plan's route entries.
+ * @param files every file of the build, as a decoded path from its root (`/blog/a/index.html`).
+ */
+export const listFallbackFiles = (
+  entries: readonly RouteEntry[],
+  files: readonly string[],
+  basePath: string | undefined,
+  buildId: string,
+): FallbackFiles => {
+  const rows = entries
+    .filter((entry) => entry.fallback)
+    .map((entry) => {
+      const [prefix] = entry.pattern.split('*');
+      return { entry, literal: decodePattern(prefix), exact: prefix === entry.pattern, folder: folderOf(entry.pattern), ids: [] as [string, boolean][] };
+    });
+  const base = decodePattern(basePath ?? '');
+  for (const file of files) {
+    const id = file.replace(/\/index\.html$/, '');
+    const url = `${base}${file}`;
+    const page = `${base}${id}`;
+    // The home page's row ends in a slash: `/`, or `/app/` under a base path.
+    rows.find((r) => (r.exact ? [url, page, `${page}/`].includes(r.literal) : url.startsWith(r.literal)))?.ids.push([id, id !== file]);
+  }
+  const sizes = new Map<string, number>();
+  for (const r of rows) sizes.set(r.folder, (sizes.get(r.folder) ?? 0) + r.ids.length);
+  let total = rows.reduce((sum, r) => sum + r.ids.length, 0);
+  const tooLarge = new Set<string>();
+  for (const [folder, size] of [...sizes].sort((a, b) => b[1] - a[1])) {
+    if (total * FILE_TAG_BYTES <= MAX_FILE_LIST_BYTES) break;
+    total -= size;
+    tooLarge.add(folder);
+  }
+  const listed = rows.filter((r) => !tooLarge.has(r.folder));
+  const dropped = new Set(rows.filter((r) => tooLarge.has(r.folder)).map((r) => r.entry));
+  const result = {
+    entries: entries.map((e) => (dropped.has(e) ? { pattern: e.pattern, kind: e.kind } : e)),
+    dropped: [...dropped].map((e) => e.pattern),
+  };
+  if (listed.length === 0) return { ...result, keys: {} };
+  const buckets = fileBuckets(listed.flatMap((r) => r.ids));
+  const key = FILE_LIST_KEY_PREFIX + buildId;
+  const version = createHash('sha256').update(buckets.join()).digest('hex').slice(0, 8);
+  const index = [version, buckets.length] as const;
+  return {
+    ...result,
+    keys: { ...Object.fromEntries(buckets.map((b, i) => [`${key}:${version}:${i}`, b])), [key]: JSON.stringify(index) },
+    index,
+  };
+};
+
+/** A pattern's literal as a file path: an adapter can percent-encode it. A malformed escape is a literal `%`. */
+const decodePattern = (literal: string): string => {
+  try {
+    return decodeURIComponent(literal);
+  } catch {
+    return literal;
+  }
+};
+
+/** The folder a pattern is about: `/blog` for both `/blog` and `/blog/*`. */
+const folderOf = (pattern: string): string => pattern.replace(/\/\*$/, '');
+
+const fileBuckets = (ids: readonly [string, boolean][]): string[] => {
+  const tags = ids.map(([id, isIndex]) => {
+    const digest = createHash('sha256').update(id).digest();
+    return [digest.readUInt32BE(0), `${isIndex ? ';' : ','}${digest.toString('base64url', 4, 9)}`] as const;
+  });
+  for (let count = Math.max(1, Math.ceil((tags.length * FILE_TAG_BYTES) / MAX_VALUE_BYTES)); ; count++) {
+    const buckets = Array.from({ length: count }, () => '');
+    for (const [hash, tag] of tags) buckets[hash % count] += tag;
+    if (buckets.every((b) => byteLen(b) <= MAX_VALUE_BYTES)) return buckets.map((b) => JSON.stringify(b));
+  }
+};
+
+/**
+ * Warn at synth (`@aws-cdk-blocks/hosting:SharedFolderStaticOnly`) that an edge
+ * serves these static routes from S3 only, server routes under them included.
+ *
+ * @internal Framework-only.
+ */
+export const warnStaticOnly = (scope: IConstruct, patterns: readonly string[], reason: string): void => {
+  if (patterns.length === 0) return;
+  Annotations.of(scope).addWarningV2(
+    '@aws-cdk-blocks/hosting:SharedFolderStaticOnly',
+    `${patterns.join(', ')}: ${reason}, so every URL there is served from S3 and a page or API route that the server ` +
+      'renders there answers 404. Move those routes, or the files, to another folder.',
+  );
+};
+
 /**
  * Render the KVS key/value map for a deploy from a service-agnostic
  * {@link HostingPlan}. This is the CloudFront RENDERER: it takes the neutral
@@ -193,6 +327,9 @@ const chunkRows = (rows: unknown[]): string[] => {
  *   - `d{n}`  : redirect chunks    — JSON `[[source, dest, status], ...]`, with a
  *               fourth element `1` on a redirect that keeps the query string.
  *   - `h{n}`  : header chunks      — JSON `[[pattern, {name:value}], ...]`.
+ *   - `f:{buildId}`, `f:{buildId}:{version}:{n}` : the build's files under the
+ *     entries with a server fallback (list index, then hash buckets). Named by build,
+ *     so a visitor pinned to the previous build is routed by that build's files.
  *
  * @param opts.maxChunksPerTable Override the per-table chunk budget (a
  *   CloudFront-specific concern sourced from the `quotas.maxRouteChunks` prop),
@@ -202,10 +339,19 @@ const chunkRows = (rows: unknown[]): string[] => {
  *   key; compute routes keep them. CloudFront-specific, NOT part of the plan.
  * @param opts.cacheKeyHeaders Cache-key header names (`cdn.cacheKeyHeaders`),
  *   stripped the same way (lowercased + de-duped). CloudFront-specific.
+ * @param opts.files Every file of the build (`/blog/a/index.html`), for the
+ *   entries with a server fallback.
+ * @param opts.onStaticOnly Called with the patterns that lost their fallback: too many files to list.
  */
 export const renderKvsEntries = (
   plan: HostingPlan,
-  opts: { maxChunksPerTable?: number; cacheKeyCookies?: string[]; cacheKeyHeaders?: string[] } = {},
+  opts: {
+    maxChunksPerTable?: number;
+    cacheKeyCookies?: string[];
+    cacheKeyHeaders?: string[];
+    files: readonly string[];
+    onStaticOnly?: (patterns: string[]) => void;
+  },
 ): Record<string, string> => {
   const { policies, routes, release } = plan;
 
@@ -214,7 +360,9 @@ export const renderKvsEntries = (
   // coalescing, basePath-prefixing, and ordering already happened in the plan
   // layer (shared by every front-door adapter); redirects/headers arrive
   // basePath-resolved.
-  const coalesced: [string, RouteKind][] = toTerseRows(routes.entries);
+  const fallback = listFallbackFiles(routes.entries, opts.files, policies.basePath, release.buildId);
+  opts.onStaticOnly?.(fallback.dropped);
+  const coalesced: [string, RouteKind][] = toTerseRows(fallback.entries);
 
   // The mark is on the rows that keep the query, not on those that drop it:
   // CloudFront updates the function, `meta` and each chunk separately, so the
@@ -274,6 +422,8 @@ export const renderKvsEntries = (
     rc: routeChunks.length,
     dc: redirectChunks.length,
     hc: headerChunks.length,
+    // [version, bucket count] of this build's file list; omitted without one.
+    ...(fallback.index ? { f: fallback.index } : {}),
     // shared-route credential strip (see `ck`/`hh` note above); omitted empty.
     ...(ck.length ? { ck } : {}),
     ...(hh.length ? { hh } : {}),
@@ -338,7 +488,7 @@ export const renderKvsEntries = (
   // batches UpdateKeys in ≤50-key groups; if `meta` landed in an early batch a
   // concurrent request could read the new buildId/chunk-counts against
   // still-stale r*/d*/h* chunks mid-deploy.
-  const entries: Record<string, string> = {};
+  const entries: Record<string, string> = { ...fallback.keys };
   routeChunks.forEach((c, i) => {
     entries[`r${i}`] = c;
   });
@@ -387,6 +537,7 @@ export const buildKvsEntries = (input: BuildKvsInput): Record<string, string> =>
       edgeTargets: input.edgeTargets,
     }),
     {
+      files: input.files ?? [],
       maxChunksPerTable: input.maxChunksPerTable,
       cacheKeyCookies: input.cacheKeyCookies,
       cacheKeyHeaders: input.cacheKeyHeaders,
@@ -418,9 +569,33 @@ export const buildKvsEntries = (input: BuildKvsInput): Record<string, string> =>
  * `${}` (no interpolation needed). Requires `cf` to be in scope (each generated
  * function declares `import cf from 'cloudfront';` first).
  */
-const CF_KVS_HELPERS = `var KVS = cf.kvs();
+export const CF_KVS_HELPERS = `var KVS = cf.kvs();
 async function getJson(key, dflt) {
   try { var raw = await KVS.get(key); return JSON.parse(raw); } catch (e) { return dflt; }
+}`;
+
+/**
+ * JS 2.0 source: `findFile(build, list, uri, file)` = the URI of the file of the
+ * build that answers `uri` (its path without the basePath, as the viewer sent
+ * it), or `null` when the build has none. `list` is the index of the build's
+ * file list ({@link listFallbackFiles}); a missing or unreadable list gives
+ * `file` back. A directory index answers with and without the trailing slash and by its own
+ * name, and so does a file without an extension, which the router alone would
+ * look for as a directory. The result is encoded again: S3 reads a bare `+` as
+ * a space. A path with a malformed escape is looked up as sent. Needs
+ * {@link CF_KVS_HELPERS} and `crypto`.
+ *
+ * @internal Framework-only.
+ */
+export const FIND_FILE_JS = `async function findFile(build, list, uri, file) {
+  if (!list) return file;
+  try { uri = decodeURIComponent(uri); } catch (e) {}
+  uri = uri.replace(/(\\/index\\.html)?\\/?$/, '');
+  var d = crypto.createHash('sha256').update(uri).digest();
+  var tags = await getJson('f:' + build + ':' + list[0] + ':' + d.readUInt32BE(0) % list[1], null);
+  if (tags === null) return file;
+  var i = tags.indexOf(d.toString('base64url', 4, 9));
+  return i < 0 ? null : uri.split('/').map(encodeURIComponent).join('/') + (tags[i - 1] === ';' ? '/index.html' : '');
 }`;
 
 /**
@@ -725,6 +900,9 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * normalizes at match time). Without this, '/about/' would miss and default to
  * the SSR origin on compute deploys, re-rendering a page that should be served
  * statically from S3.
+ * A pattern that ends in `*` and matches the normalized form also matches the
+ * URI itself, so it is not tried twice: a long table scan is most of the
+ * function's compute.
  *
  * The image-opt origin (step 4a) strips basePath first. The image optimizer
  * (Next /_next/image, Nuxt IPX /_ipx) parses the source path relative to its OWN
@@ -747,6 +925,20 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * skew protection is enabled: a stale `__dpl` from a previously-enabled deploy
  * must not pin a visitor to a deleted build.
  *
+ * A static row with a server fallback (kind `f`, step 3c) is static only for a
+ * file of the build the request resolves from, looked up in that build's list
+ * ({@link listFallbackFiles}): the current build for HTML, the pinned one for
+ * anything else. So a pinned visitor never gets a file that only another build
+ * has. (A page that only the pinned list names as one, `/v1.2`, still comes from
+ * the current build.) The store keeps the lists of the current and the previous build. A pin to
+ * an older build, or to one deployed without a list, stays in force: the row is
+ * then static, as the build's files are still in S3 and nothing tells which of
+ * the other URLs were the server's. Any method but GET and HEAD goes to the
+ * server, as S3 would refuse it.
+ *
+ * CloudFront's runtime refuses the whole function for an `await` inside call
+ * arguments; Node.js doesn't, so tests there don't show it.
+ *
  * NOTE: this function source ships to CloudFront, which enforces a 10 KB code
  * limit — keep in-function comments to one-line step labels (the rationale
  * lives here in the JSDoc, which does NOT ship).
@@ -755,16 +947,18 @@ export const generateKvsRouterRequestCode = (
   opts: {
     /** Write the image cache key ({@link IMAGE_ACCEPT_CACHE_KEY_HEADER}) on image routes. Default: false. */
     readonly imageAcceptKey?: boolean;
+    /** Look up files for the static rows with a server fallback; needed when the route table has one. Default: false. */
+    readonly serverFallback?: boolean;
   } = {},
 ): string => `import cf from 'cloudfront';
-${opts.imageAcceptKey ? "import crypto from 'crypto';\n" : ''}${SHARED_CF_HELPERS}
+${opts.imageAcceptKey || opts.serverFallback ? "import crypto from 'crypto';\n" : ''}${SHARED_CF_HELPERS}
 ${CF_QUERY_STRING_JS}
 ${REDIRECT_QUERY_JS}
 function stripCred(request, meta) {
   var ck = meta.ck; if (ck) for (var i = 0; i < ck.length; i++) delete request.cookies[ck[i]];
   var hh = meta.hh; if (hh) for (var j = 0; j < hh.length; j++) delete request.headers[hh[j]];
 }
-async function handler(event) {
+${opts.serverFallback ? `${FIND_FILE_JS}\n` : ''}async function handler(event) {
   var request = event.request;
   var uri = request.uri;
 ${opts.imageAcceptKey ? `  delete request.headers['${IMAGE_ACCEPT_CACHE_KEY_HEADER}'];\n` : ''}  var meta = await getJson('meta', null);
@@ -826,7 +1020,8 @@ ${redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', '
   for (var ri = 0; ri < meta.rc && kind === null; ri++) {
     var rrows = await getJson('r' + ri, []);
     for (var k = 0; k < rrows.length; k++) {
-      if (matchPattern(uri, rrows[k][0]) || (altUri !== null && matchPattern(altUri, rrows[k][0]))) {
+      var p = rrows[k][0];
+      if (matchPattern(uri, p) || (altUri !== null && p.charAt(p.length - 1) !== '*' && matchPattern(altUri, p))) {
         kind = rrows[k][1]; break;
       }
     }
@@ -834,6 +1029,33 @@ ${redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', '
   // Default: server if present, else static (S3).
   if (kind === null) { kind = meta.srv ? 'c' : 's'; }
 
+  // 3b. static: basePath strip, directory index / SPA, build id (see JSDoc).
+  var file, buildId = meta.b;
+  if (kind === 's' || kind === 'f') {
+    file = stripBasePath(uri, bp);
+    var seg = file.substring(file.lastIndexOf('/') + 1);
+    if (meta.spa) {
+      if (seg.indexOf('.') === -1 && file.indexOf('/.well-known/') !== 0) { file = '/index.html'; }
+    } else if (!seg) {
+      file += 'index.html';
+    } else if (seg.indexOf('.') === -1) {
+      file += '/index.html';
+    }
+    // HTML: the current build; assets honor __dpl (see #245 in JSDoc).
+    var cookie = meta.sk && file.slice(-5) !== '.html' && request.cookies[meta.skh ? '${SKEW_COOKIE_HOST}' : '${SKEW_COOKIE}'];
+    if (cookie && /^[a-zA-Z0-9-]{1,64}$/.test(cookie.value)) { buildId = cookie.value; }
+  }
+${
+    opts.serverFallback
+      ? `  // 3c. server fallback: only a file of the build is static (see JSDoc).
+  if (kind === 'f') {
+    var list = buildId === meta.b ? meta.f : await getJson('f:' + buildId, 0);
+    file = /^(GET|HEAD)$/.test(request.method) && await findFile(buildId, list, stripBasePath(uri, bp), file);
+    if (!file) { kind = 'c'; } else if (file.slice(-5) === '.html') { buildId = meta.b; }
+  }
+`
+      : ''
+  }
   // static/image routes share a cache key: drop credential cache-key entries.
   // Accept is read first: the image branch needs it even if it is one of them.
   var ac = request.headers.accept;
@@ -863,30 +1085,9 @@ ${
     ${VIEWER_IP_JS}
     return request;
   }
-  // 4c. static origin (S3): basePath strip → directory-index/SPA → build-id
-  // prefix. (assetPrefix was already stripped up front in step 2b.)
+  // 4c. static origin (S3).
   cf.selectRequestOriginById(meta.oS3);
-  uri = stripBasePath(uri, bp);
-  // build-id: the valid __dpl skew cookie when skew protection is on, else meta.b (see JSDoc).
-  var buildId = meta.b;
-  if (meta.sk) {
-    var cookie = request.cookies[meta.skh ? '${SKEW_COOKIE_HOST}' : '${SKEW_COOKIE}'];
-    if (cookie) { var v = cookie.value; if (/^[a-zA-Z0-9-]{1,64}$/.test(v)) { buildId = v; } }
-  }
-  if (meta.spa) {
-    var seg = uri.substring(uri.lastIndexOf('/') + 1);
-    if (seg.indexOf('.') === -1 && uri.indexOf('/.well-known/') !== 0) { uri = '/index.html'; }
-  } else {
-    if (uri.charAt(uri.length - 1) === '/') {
-      uri = uri + 'index.html';
-    } else {
-      var seg2 = uri.substring(uri.lastIndexOf('/') + 1);
-      if (seg2.indexOf('.') === -1) { uri = uri + '/index.html'; }
-    }
-  }
-  // HTML always resolves from the current build; assets honor __dpl (see #245 in JSDoc).
-  if (uri.slice(-5) === '.html') { buildId = meta.b; }
-  request.uri = '/builds/' + buildId + uri;
+  request.uri = '/builds/' + buildId + file;
   return request;
 }`;
 

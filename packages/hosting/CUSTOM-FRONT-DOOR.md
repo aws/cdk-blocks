@@ -96,7 +96,9 @@ export const myAlbDoor = defineFrontDoor({
 
 - `app`: the app facts. `buildId`, `basePath`, `assetPrefix` (Next.js
   `assetPrefix`; only the Next.js adapter sets it), `spaFallback`, `routes`
-  (most-specific first, each already joined to its origin object), `redirects`,
+  (most-specific first, each already joined to its origin object; `fallback` is
+  the server on an assets route whose folder also has server routes: send it
+  what the build has no file for, and every method but `GET` and `HEAD`), `redirects`,
   `headers` and `errorPages` (the app's, else the framework build's, else, for
   a multi-page static site with no 404 page, AWS CDK Blocks' default
   `_not_found.html`).
@@ -179,7 +181,7 @@ unconditionally.
 | Helper | Returns |
 |---|---|
 | `cf.origin(origin)` | The CloudFront origin for `origins.assets`, `origins.server`, `origins.image` or `origins.api`. |
-| `cf.behaviors(app.routes)` | One behavior per route, to its origin. An image-optimization route gets a cache policy that honors the image function's `Cache-Control` (one per stack). |
+| `cf.behaviors(app.routes)` | One behavior per route, to its origin. It ignores a route's `fallback`: the whole folder goes to S3, so a server route in it answers 404. An image-optimization route gets a cache policy that honors the image function's `Cache-Control` (one per stack). |
 | `cf.apiBehaviors(origins.api)` | The behaviors for `/cdk-blocks/*` and the raw routes. |
 | `cf.redirects(scope, app.redirects)` | A viewer-request CloudFront Function association that runs the built-in CloudFront door's matcher and keeps or drops the query string of the request as that door does. The rules are inline: above the 10 KB a CloudFront Function holds, synth fails with `InvalidPropsError`. |
 | `cf.headers(scope, app.headers)` | The same as a viewer-response association, with the same limit. |

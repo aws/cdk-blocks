@@ -82,6 +82,8 @@ void describe('astroAdapter — public files are static routes', () => {
     // The root index is the server's (or the catch-all's), never a file route.
     assert.ok(!patterns.includes('/index.html'));
     const routes = astroAdapter({ projectDir: tmp, skipBuild: true }).routes;
+    assert.equal(routes.find((r) => r.pattern === '/about/*')?.fallback, 'default', 'a page may render under it');
+    assert.equal(routes.find((r) => r.pattern === '/_astro/*')?.fallback, undefined);
     assert.deepEqual(routes[routes.length - 1], { pattern: '/*', target: 'default' }, 'the SSR catch-all stays last');
   });
 
@@ -175,15 +177,16 @@ void describe('astroAdapter — the stacked door edge serves public files from S
     return { config, s3Id };
   };
 
-  it('gives /robots.txt, /favicon.svg and /big.bin S3 behaviors; the pages stay on the router', () => {
+  it('looks up /robots.txt, /favicon.svg and /big.bin in the build, serves /_astro/* from S3 only', () => {
     scaffold(tmp, {
       pages: ['index.astro', 'dynamic.astro'],
       client: { 'robots.txt': '', 'favicon.svg': '', 'big.bin': '', '_astro/app.abc123.js': '' },
     });
     const { config, s3Id } = edgeConfig();
     const originOf = (pattern: string) => config.CacheBehaviors?.find((b) => b.PathPattern === pattern)?.TargetOriginId;
-    for (const p of ['/robots.txt', '/favicon.svg', '/big.bin', '/_astro/*']) {
-      assert.equal(originOf(p), s3Id, `${p} is served from S3 at the edge`);
+    assert.equal(originOf('/_astro/*'), s3Id);
+    for (const p of ['/robots.txt', '/favicon.svg', '/big.bin']) {
+      assert.equal(originOf(p), config.DefaultCacheBehavior.TargetOriginId, `${p}: the function selects S3 for a file of the build`);
     }
     assert.notEqual(config.DefaultCacheBehavior.TargetOriginId, s3Id, 'the pages go to the router');
   });

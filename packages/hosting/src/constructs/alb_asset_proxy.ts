@@ -18,7 +18,8 @@ import { ALB_LAMBDA_RESPONSE_LIMIT, maxRangeBytes } from './proxy_limits.js';
  * The handler speaks the ALB↔Lambda contract (NOT API Gateway): the event is
  * `{ path, httpMethod, headers, queryStringParameters, body, isBase64Encoded }`
  * and the response must be
- * `{ statusCode, statusDescription, headers, body, isBase64Encoded }`.
+ * `{ statusCode, statusDescription, headers, body, isBase64Encoded }` (both with
+ * `multiValueHeaders` when the target group enables them).
  *
  * Emitted as INLINE Lambda code (no bundle step): it uses only
  * `@aws-sdk/client-s3`, which is present in the Node.js Lambda runtime.
@@ -59,13 +60,16 @@ const STATUS_TEXT = { 200: 'OK', 206: 'Partial Content', 301: 'Moved Permanently
 
 exports.handler = async (event) => {
   // The ALB delivers query keys and values still percent-encoded.
-  const qs = blocksQuery(event.queryStringParameters, String);
-  const res = await blocksServe(event.path || '/', event.headers, qs);
+  const qs = blocksQuery(event.multiValueQueryStringParameters || event.queryStringParameters, String);
+  const res = await blocksServe(event.path || '/', event.multiValueHeaders || event.headers, qs, event.httpMethod);
+  if (!res) return relayToServer(event);
   return {
     statusCode: res.statusCode,
     statusDescription: res.statusCode + ' ' + (STATUS_TEXT[res.statusCode] || ''),
     isBase64Encoded: res.isBase64Encoded,
-    headers: res.headers,
+    ...(event.multiValueHeaders
+      ? { multiValueHeaders: Object.fromEntries(Object.entries(res.headers).map(([name, value]) => [name, [value]])) }
+      : { headers: res.headers }),
     body: res.body,
   };
 };

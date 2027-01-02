@@ -100,6 +100,7 @@ export const buildHostingPlan = (input: BuildHostingPlanInput): HostingPlan => {
   // ── Route table (entries + redirects + headers), basePath-resolved ──
   const entries = buildRouteTable({
     manifest,
+    hasServer,
     hasImage,
     imagePrefix,
     basePath,

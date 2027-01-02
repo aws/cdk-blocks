@@ -62,6 +62,12 @@ test.describe('SvelteKit SSR Hosting', () => {
     expect(html).toContain('about-marker');
   });
 
+  test('a route under the prerendered /about is answered by the server', async ({ request }) => {
+    const r = await request.get(`${hostingUrl}/about/team`);
+    expect(r.status()).toBe(200);
+    expect(await r.json()).toEqual({ topic: 'team' });
+  });
+
   test('+server.js endpoint returns JSON for all verbs', async ({ request }) => {
     const get = await request.get(`${hostingUrl}/api/echo?x=1`);
     expect((await get.json()).method).toBe('GET');

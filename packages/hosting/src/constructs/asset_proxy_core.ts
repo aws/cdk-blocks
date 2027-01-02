@@ -37,7 +37,9 @@
  *      another version (a different strong ETag, a weak one, or another date)
  *      gets the whole file instead of a `206` or a `416`. Every file response
  *      carries `Accept-Ranges: bytes`;
- *   6. a missing file → 404, with the app's not-found page when it has one;
+ *   6. a missing file under a route with a server fallback, like any method but
+ *      GET and HEAD there → the server function, with the door's own event;
+ *      any other missing file → 404, with the app's not-found page when it has one;
  *      any other S3 failure → 500, with the app's server-error page (each page
  *      is read once per Lambda instance — the prefix is fixed per build);
  *   7. every matching header rule is applied to a successful (non-error,
@@ -54,12 +56,15 @@
  * lazily loads a chunk of the previous build gets a 404 (the CloudFront door's
  * skew protection does not apply here).
  *
- * Emitted as INLINE Lambda code: it uses only `@aws-sdk/client-s3` and
- * `node:zlib`, which the Node.js Lambda runtime provides.
+ * Emitted as INLINE Lambda code: it uses only `@aws-sdk/client-s3`,
+ * `@aws-sdk/client-lambda` and `node:zlib`, which the Node.js Lambda runtime provides.
  *
  * @internal Framework-only.
  */
+import { Duration } from 'aws-cdk-lib';
+import { Function as LambdaFunction, type IFunction } from 'aws-cdk-lib/aws-lambda';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
+import type { RouteEntry } from '../plan/types.js';
 import { type ProxyRules, proxyRulesJs } from './proxy_rules.js';
 
 /** `value` without its trailing slashes (a linear scan; a `/\/+$/` regex backtracks on a long slash run). */
@@ -136,6 +141,34 @@ export type AssetProxyOptions = ProxyRules & {
    * @default what fits the door's response limit: about 704 KiB for the ALB proxy, 4.4 MiB for the API Gateway one
    */
   maxRangeBytes?: number;
+  /**
+   * The app's static routes, when some have a server fallback: under those, the
+   * proxy relays a URL without a file, and every method but GET and HEAD, to
+   * the function named by the `SERVER_FUNCTION` environment variable (see
+   * {@link grantServerRelay}).
+   */
+  staticRoutes?: readonly RouteEntry[];
+};
+
+/**
+ * Let an asset proxy relay to the server the requests its static routes have no
+ * file for: the function's name, the right to invoke it, and the time to wait
+ * for it. No-op without a route that has a fallback.
+ *
+ * @internal Framework-only.
+ */
+export const grantServerRelay = (proxy: LambdaFunction, server: IFunction | undefined, routes: readonly RouteEntry[]): void => {
+  if (!server || !routes.some((r) => r.fallback)) return;
+  proxy.addEnvironment('SERVER_FUNCTION', server.functionName);
+  server.grantInvoke(proxy);
+};
+
+/** The proxy's timeout: its own S3 reads, plus the server's time when it relays to it. */
+export const assetProxyTimeout = (server: IFunction | undefined, routes: readonly RouteEntry[]): Duration => {
+  const own = 15;
+  if (!server || !routes.some((r) => r.fallback)) return Duration.seconds(own);
+  const serverTimeout = server instanceof LambdaFunction ? server.timeout?.toSeconds() : undefined;
+  return Duration.seconds(Math.min(900, own + (serverTimeout ?? 900)));
 };
 
 /**
@@ -151,11 +184,12 @@ export const imagePathPrefixes = (prefixes: readonly string[] = []): string[] =>
 
 /**
  * The shared serving source (see the module doc): defines
- * `blocksServe(uri, headers, qs)` (the request path, the headers, any name
- * case, and the percent-encoded query string with its `?`), which resolves to
- * `{ statusCode, headers, body, isBase64Encoded }`; and
- * `blocksQuery(params, encode)`, which builds that query string from an event's
- * parameters (one value or a list of values per key).
+ * `blocksServe(uri, headers, qs, method, isRestHead)` (the request path, the headers, any
+ * name case, and the percent-encoded query string with its `?`), which resolves
+ * to `{ statusCode, headers, body, isBase64Encoded }`, or to `null` for a
+ * request to hand to `relayToServer(event)`; and `blocksQuery(params, encode)`,
+ * which builds that query string from an event's parameters (one value or a
+ * list of values per key).
  *
  * @param opts the prefix to strip, the SPA fallback, the app's rules and error pages, and `maxRangeBytes`, which must be a positive integer.
  * @returns the source, to inline ahead of an envelope handler.
@@ -178,6 +212,12 @@ const IMAGE_REMOTE_HOSTS = ${JSON.stringify(opts.imageFallback?.hosts ?? [])};
 const IMAGE_PATH_PREFIXES = ${JSON.stringify(imagePathPrefixes(opts.imageFallback?.pathPrefixes))};
 const SERVER_ERROR_PAGE = ${pageKey(opts.errorPages?.serverError)};
 const MAX_RANGE_BYTES = ${opts.maxRangeBytes};
+// [pattern, 1 when the server answers what has no file], first match wins.
+const STATIC_ROUTES = ${JSON.stringify(
+    opts.staticRoutes?.some((r) => r.fallback)
+      ? opts.staticRoutes.filter((r) => r.kind === 'static').map((r) => [r.pattern, r.fallback ? 1 : 0])
+      : [],
+  )};
 
 ${proxyRulesJs(opts)}
 
@@ -464,19 +504,61 @@ function blocksQuery(params, encode) {
   return pairs.length ? '?' + pairs.join('&') : '';
 }
 
-async function blocksServe(requestUri, requestHeaders, qs, isRestHead) {
-  return secure(await serveUri(requestUri, requestHeaders, qs, isRestHead));
+function hasServerFallback(uri) {
+  for (let i = 0; i < STATIC_ROUTES.length; i++) {
+    // The home page under a base path is \`/app/\`; API Gateway REST also sends \`/app\` here.
+    if (matchPattern(uri, STATIC_ROUTES[i][0]) || STATIC_ROUTES[i][0] === uri + '/') return STATIC_ROUTES[i][1] === 1;
+  }
+  return false;
 }
 
-async function serveUri(requestUri, requestHeaders, qs, isRestHead) {
+// The server's answer to the door's own event, in the door's response shape. A
+// streaming server answers a JSON prelude, 8 zero bytes, then the body.
+let lambda;
+async function relayToServer(event) {
+  const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');
+  // One attempt: a retry would run a request the server already handled again.
+  lambda = lambda || new LambdaClient({ maxAttempts: 1 });
+  const out = await lambda.send(new InvokeCommand({ FunctionName: process.env.SERVER_FUNCTION, Payload: JSON.stringify(event) }));
+  if (out.FunctionError) throw new Error('The server function failed: ' + out.FunctionError);
+  const payload = Buffer.from(out.Payload);
+  const end = payload.indexOf(Buffer.alloc(8));
+  if (end === -1) return JSON.parse(payload.toString());
+  const head = JSON.parse(payload.subarray(0, end).toString());
+  const multiValueHeaders = Object.assign({}, head.multiValueHeaders);
+  if (head.cookies && head.cookies.length) multiValueHeaders['set-cookie'] = head.cookies;
+  return { statusCode: head.statusCode, headers: head.headers, multiValueHeaders, body: payload.subarray(end + 8).toString('base64'), isBase64Encoded: true };
+}
+
+// Resolves to null for a request the server answers (see relayToServer).
+async function blocksServe(requestUri, requestHeaders, qs, method, isRestHead) {
+  const res = await serveUri(requestUri, requestHeaders, qs, method, isRestHead);
+  return res && secure(res);
+}
+
+async function serveUri(requestUri, requestHeaders, qs, method, isRestHead) {
   const redirect = blocksRedirect(requestUri, qs);
   if (redirect) {
     return { statusCode: redirect.statusCode, headers: { location: redirect.location }, body: '', isBase64Encoded: false };
   }
+  const server = hasServerFallback(requestUri);
+  if (server && method !== 'GET' && method !== 'HEAD') return null;
   const path = decodePath(requestUri);
-  if (path === null) return plainResponse(400, 'Bad Request');
+  if (path === null) return server ? null : plainResponse(400, 'Bad Request');
   const req = lowerHeaders(requestHeaders);
-  const key = keyFor(resolveIndex(stripBasePath(path, STRIP_PREFIX), SPA_FALLBACK));
+  const file = resolveIndex(stripBasePath(path, STRIP_PREFIX), SPA_FALLBACK);
+  const res = await serveFile(keyFor(file), requestUri, req, isRestHead);
+  if (res) return res;
+  if (!server) return errorResponse(404);
+  // The other file the URL can name, before the server: \`/LICENSE\` itself, or
+  // the directory index of a page with a dot in its name. A server can know the
+  // file by its build and fail to read it.
+  const other = file.endsWith('/index.html') ? file.slice(0, -'/index.html'.length) : file + '/index.html';
+  return other ? serveFile(keyFor(other), requestUri, req, isRestHead) : null;
+}
+
+// The object as a response, or null when there is none.
+async function serveFile(key, requestUri, req, isRestHead) {
   const gzip = acceptsGzip(req['accept-encoding']);
   // A weak validator names the same object (a gzipped representation's).
   const ifNoneMatch = req['if-none-match'] ? req['if-none-match'].replace(/^W\\//, '') : undefined;
@@ -528,9 +610,9 @@ async function serveUri(requestUri, requestHeaders, qs, isRestHead) {
       for (const name in rule) headers[name] = rule[name];
       return { statusCode: 304, headers, body: '', isBase64Encoded: false };
     }
-    // A miss is a 404. Extensionless SPA paths already resolved to index.html
-    // above, so a missing file here (/missing.js, /.env) is really missing.
-    return errorResponse(isMiss(err) ? 404 : 500);
+    // Extensionless SPA paths already resolved to index.html, so a missing
+    // file here (/missing.js, /.env) is really missing.
+    return isMiss(err) ? null : errorResponse(500);
   }
   const headers = {
     'content-type': found.contentType,

@@ -39,6 +39,7 @@ import {
   Function as CloudFrontFunction,
   type ICachePolicy,
   type IDistribution,
+  type IKeyValueStore,
   type IOrigin,
   OriginRequestPolicy,
   ViewerProtocolPolicy,
@@ -132,14 +133,20 @@ const markRule = (rules: object): void => {
 };
 
 /** CloudFront's limit on a function's code size (10 KB). */
-const MAX_FUNCTION_CODE_BYTES = 10_240;
+export const MAX_FUNCTION_CODE_BYTES = 10_240;
 
 /**
  * A uniquely named CloudFront Function (JS 2.0) under `scope`, failing synth when its code is over the limit.
  *
  * @internal Framework-only (the `cf.*` helpers, the stacked door's edge).
  */
-export const inlineFunction = (scope: Construct, baseId: string, helper: string, code: string): CloudFrontFunction => {
+export const inlineFunction = (
+  scope: Construct,
+  baseId: string,
+  helper: string,
+  code: string,
+  keyValueStore?: IKeyValueStore,
+): CloudFrontFunction => {
   const bytes = Buffer.byteLength(code, 'utf8');
   if (bytes > MAX_FUNCTION_CODE_BYTES) {
     throw new HostingError('InvalidPropsError', {
@@ -151,7 +158,7 @@ export const inlineFunction = (scope: Construct, baseId: string, helper: string,
   }
   let id = baseId;
   for (let n = 2; scope.node.tryFindChild(id); n++) id = `${baseId}${n}`;
-  return new CloudFrontFunction(scope, id, { code: FunctionCode.fromInline(code), runtime: FunctionRuntime.JS_2_0 });
+  return new CloudFrontFunction(scope, id, { code: FunctionCode.fromInline(code), runtime: FunctionRuntime.JS_2_0, keyValueStore });
 };
 
 /**
@@ -429,10 +436,11 @@ export const trimSlashes = (value: string): string => {
  */
 export const assetsS3Origin = (
   origin: AssetsOrigin,
-  opts: { listable?: boolean; bucketRoot?: boolean } = {},
+  opts: { listable?: boolean; bucketRoot?: boolean; originId?: string } = {},
 ): IOrigin =>
   S3BucketOrigin.withOriginAccessControl(origin.bucket, {
     ...(opts.bucketRoot ? {} : { originPath: `/${trimSlashes(origin.prefix)}` }),
+    ...(opts.originId ? { originId: opts.originId } : {}),
     ...(opts.listable ? { originAccessLevels: [AccessLevel.READ, AccessLevel.LIST] } : {}),
   });
 
