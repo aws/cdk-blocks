@@ -127,33 +127,235 @@ Pass the id exactly as above. The id the CDK CLI prints under the warning is
 prefixed (`Annotation::blocks:vpc:endpoint-client-unadmitted`) and does not match
 here.
 
-### Stable Endpoint IDs
+### Endpoint IDs
 
-By default, a Blocks-provisioned endpoint's logical id is built from the
-service's full name, which embeds CDK token sequence numbers (for example
-`VpcGwcomamazonawsTokenAWSRegion13s3`). Those numbers shift when code that
-loads or runs before the endpoint services are created makes more or fewer
-tokens (an upgrade of aws-cdk-lib or another library, or an unrelated change).
-A shifted id makes CloudFormation replace the endpoint,
-and the update fails as described below.
+The logical id of a Blocks-provisioned endpoint comes from its service's short
+name (`VpcGws3...`, `VpcIflogs...`, `VpcIfssm...`), in a VPC you pass and in one
+CDK Blocks creates. It changes only when the set of endpoints changes. A new
+stack needs nothing.
 
-Set `stableEndpointIds: true` to derive the ids from each service's short name
-instead (`VpcGws3`, `VpcIflogs`, `VpcIfssm`, ...). They then change only when the
-set of endpoints changes. This is recommended for new apps:
+### Keep the Endpoint IDs of a Deployed Stack
 
-```typescript
-defaults: { ...BlocksPresets.production, vpc: { network: vpc, stableEndpointIds: true } },
+Earlier releases put a number in the ids that changes between synths (for example
+`VpcGwcomamazonawsTokenAWSRegion13s3...`). A stack that was deployed with such ids
+must keep them. Otherwise every deploy fails, because CloudFormation creates the new
+endpoint while the old one still exists:
+
+```text
+CREATE_FAILED | AWS::EC2::VPCEndpoint | VpcGws34BFD4ACE
+route table rtb-... already has a route with destination-prefix-list-id pl-...
+
+CREATE_FAILED | AWS::EC2::VPCEndpoint | VpcIflogsC41AB1CD
+private-dns-enabled cannot be set because there is already a conflicting DNS domain for logs....amazonaws.com in the VPC vpc-...
 ```
 
-**Leave it off for an existing stack that already has Blocks-provisioned
-endpoints.** Turning it on changes each endpoint's logical id once.
-CloudFormation creates the new endpoints before it deletes the old ones, and the
-two can't coexist: the S3 gateway endpoint fails with "route table ... already
-has a route", the CloudWatch Logs interface endpoint fails with a conflicting
-DNS domain, and the update rolls back. To adopt it on an existing stack, first
-deploy with `provisionEndpoints: false` to remove the Blocks-provisioned
-endpoints, then deploy with `stableEndpointIds: true`. The compute in the VPC
-can't reach those services between the two deploys.
+The rollback leaves the deployed endpoints in place. Do these steps before you
+deploy, or after such a failure. Stacks you can delete, such as a sandbox, don't
+need them if you destroy and deploy them again. `npm run sandbox` normally deploys
+without automatic rollback, so there a failure leaves the stack in a failed state
+until you do.
+
+**1. List the endpoints of each deployed stack.** Replace `my-app-prod` with the
+name of the stack in CloudFormation. Run it once for each account and Region that
+has the stack (`--profile`, `--region`). For a `BlocksBackend` in a nested stack, such
+as in an Amplify Gen 2 app, use the name of the nested stack itself (see
+[below](#a-blocksbackend-in-a-nested-stack)):
+
+```bash
+aws ec2 describe-vpc-endpoints \
+  --filters Name=tag:aws:cloudformation:stack-name,Values=my-app-prod \
+  --query "VpcEndpoints[].[VpcEndpointType,ServiceName,Tags[?Key=='aws:cloudformation:logical-id']|[0].Value]" \
+  --output text
+```
+
+```text
+Gateway    com.amazonaws.us-east-1.s3    VpcGwcomamazonawsTokenAWSRegion13s323FFB7BF
+Interface  com.amazonaws.us-east-1.logs  VpcIfTokenTOKEN223TokenTOKEN222logsTokenTOKEN224B141DAAD
+```
+
+If every id already has the short form (`VpcGws3...`, `VpcIflogs...`), stop here.
+Leave out endpoints your app creates itself.
+
+**2. Give each endpoint its deployed id.** Add this to `index.cdk.ts`, with one
+entry per line of the output. The key is `VpcGw` for a gateway endpoint or `VpcIf`
+for an interface endpoint, plus the part of the service name after the region,
+letters and digits only (`rds-data` becomes `VpcIfrdsdata`).
+
+List each deployed stack under the CloudFormation name you used in step 1 (for a nested
+stack, under the name of its top-level stack), because their ids differ. In a `cdk.Stage`, that name is `<stage id>-<stack id>`: stack
+`my-app` in stage `prod` is `prod-my-app`. In a `Pipeline`, the stage id is
+`<pipeline id>-<branch>-Stage-<stage name>`, so the name is for example
+`Pipeline-main-Stage-prod-my-app`. A stack that isn't listed uses the short ids, and
+synth prints `has no deployed endpoint ids`. That is right for a new stack, and an
+empty entry (`'my-app-new': {}`) turns the message off. For a deployed stack, its name
+is missing or misspelled, and the deploy fails with the errors above.
+
+With a VPC you pass:
+
+```typescript
+import * as cdk from 'aws-cdk-lib';
+
+const blocksStack = await BlocksStack.create(app, stackName, {
+  backendHandlerPath: join(__dirname, 'index.handler.ts'),
+  backendCDKPath: join(__dirname, 'index.ts'),
+  defaults: { ...BlocksPresets.production, vpc: { network: vpc } },
+});
+
+const deployedEndpointIds: Record<string, Record<string, string>> = {
+  'my-app-prod': {
+    VpcGws3: 'VpcGwcomamazonawsTokenAWSRegion13s323FFB7BF',
+    VpcIflogs: 'VpcIfTokenTOKEN223TokenTOKEN222logsTokenTOKEN224B141DAAD',
+  },
+  'my-app-sandbox': {
+    VpcGws3: 'VpcGwcomamazonawsTokenAWSRegion8s3180DEDEF',
+    VpcIflogs: 'VpcIfTokenTOKEN218TokenTOKEN217logsTokenTOKEN2190B863EBC',
+  },
+};
+const stackKey = blocksStack.stackName;
+const endpointIds = deployedEndpointIds[stackKey];
+if (!endpointIds) console.warn(`WARNING ${stackKey} has no deployed endpoint ids: if it is already deployed, add it`);
+for (const [id, logicalId] of Object.entries(endpointIds ?? {})) {
+  const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
+  if (endpoint) endpoint.overrideLogicalId(logicalId);
+  else console.warn(`WARNING ${stackKey} has no endpoint ${id}: check the key, or remove the entry`);
+}
+```
+
+With a VPC that CDK Blocks creates, only the `create` call differs. Here too, add an
+entry for every endpoint that step 1 printed:
+
+```typescript
+import * as cdk from 'aws-cdk-lib';
+
+const blocksStack = await BlocksStack.create(app, stackName, {
+  backendHandlerPath: join(__dirname, 'index.handler.ts'),
+  backendCDKPath: join(__dirname, 'index.ts'),
+  defaults: BlocksPresets.production,
+});
+
+const deployedEndpointIds: Record<string, Record<string, string>> = {
+  'my-app-prod': {
+    VpcGws3: 'VpcGwcomamazonawsTokenAWSRegion13s323FFB7BF',
+    VpcGwdynamodb: 'VpcGwcomamazonawsTokenAWSRegion13dynamodb0FE8F19C',
+  },
+};
+const stackKey = blocksStack.stackName;
+const endpointIds = deployedEndpointIds[stackKey];
+if (!endpointIds) console.warn(`WARNING ${stackKey} has no deployed endpoint ids: if it is already deployed, add it`);
+for (const [id, logicalId] of Object.entries(endpointIds ?? {})) {
+  const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
+  if (endpoint) endpoint.overrideLogicalId(logicalId);
+  else console.warn(`WARNING ${stackKey} has no endpoint ${id}: check the key, or remove the entry`);
+}
+```
+
+Keep the `WARNING` prefix: without it, `npm run deploy` doesn't show the message.
+
+#### A `BlocksBackend`
+
+Call `tryFindChild` on the backend instead of the stack, and replace the `stackKey`
+line with:
+
+```typescript
+let topStack = cdk.Stack.of(backend);
+while (topStack.nestedStackParent) topStack = topStack.nestedStackParent;
+const stackKey = topStack.stackName;
+```
+
+#### A `BlocksBackend` in a nested stack
+
+CloudFormation generates the name of a nested stack at deploy, so the app can't look
+it up at synth. The key is therefore the name of the top-level stack, which the code
+above finds. Steps 1 and 2 use two different names:
+
+- Step 1 needs the name of the nested stack, because the endpoints carry that one.
+  With the name of the top-level stack, it doesn't print them. List the nested stacks:
+
+  ```bash
+  aws cloudformation list-stack-resources --stack-name my-app-prod \
+    --query "StackResourceSummaries[?ResourceType=='AWS::CloudFormation::Stack'].PhysicalResourceId" \
+    --output text
+  ```
+
+  Each result is an ARN. The name is the part between `:stack/` and the next `/`.
+- The keys in step 2 are the name of the top-level stack, such as `'my-app-prod'`.
+
+In an app from the Amplify template, the backend is `blocks` in
+`cdk-blocks/index.cdk.ts`, and the top-level stack is the one Amplify creates for the
+branch or sandbox. Add the code after `BlocksBackend.create()`.
+
+#### Several backends
+
+Each `BlocksBackend` has its own endpoints. With more than one under the same
+top-level stack, print the construct path of every endpoint in the deployed template.
+For a nested stack, use its own name here too:
+
+```bash
+aws cloudformation get-template --stack-name my-app-prod --query TemplateBody --output json |
+  node -e 'const { Resources } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    for (const [id, r] of Object.entries(Resources))
+      if (r.Type === "AWS::EC2::VPCEndpoint") console.log(id, r.Metadata?.["aws:cdk:path"]);'
+```
+
+The part before `/VpcGw...` or `/VpcIf...` is the path of the backend, such as
+`my-app-prod/Orders`. End every key with `/` and that path, such as
+`'my-app-prod/my-app-prod/Orders'`. Run everything after the table once per backend,
+with this `stackKey`:
+
+```typescript
+const stackKey = `${topStack.stackName}/${backend.node.path}`;
+```
+
+The command needs a JSON template, which `cdk deploy` uploads by default. If it stops
+with a `TypeError`, the template is YAML: read `aws:cdk:path` in it yourself. If it
+prints `undefined`, the app turned path metadata off. Then use the start of the logical
+id (`OrdersVpcGw...`) only if it is different for every backend, or the endpoint's
+`VpcId` if each backend has its own VPC. Otherwise the endpoints can't be told apart:
+don't deploy a mapping you can't confirm.
+
+#### The same stack name in several accounts or Regions
+
+If stacks with the same name are deployed to several accounts or Regions, their
+ids differ too. Start the keys with the account and Region, such as
+`'111122223333/us-east-1/my-app-prod'` (with several backends, still followed by `/`
+and the path), and use this `stackKey` (with a `BlocksBackend`, read `topStack`
+instead of `blocksStack`):
+
+```typescript
+const stackKey = `${blocksStack.account}/${blocksStack.region}/${blocksStack.stackName}`;
+```
+
+This needs an `env` with both values on the stack. Without one, `account` and
+`region` are tokens and no key matches. If you deploy the stack directly with the
+CDK CLI, use `process.env.CDK_DEFAULT_ACCOUNT` and `process.env.CDK_DEFAULT_REGION`
+in the key instead: they are the account and Region of your credentials.
+
+Don't use those two variables in a `Pipeline`: they can name another environment.
+Set `env` on the stage, and with a `stageFactory` also pass `stageConfig.env` to the
+stack (see the
+[pipeline README](https://github.com/aws/cdk-blocks/blob/main/packages/pipeline/README.md#usage)).
+
+#### Step 3, for every app
+
+**3. Deploy.** The endpoints are not replaced.
+
+If synth prints `has no deployed endpoint ids` for a stack that is already deployed,
+stop and correct its name in the table. Synth prints `has no endpoint` for an entry it
+did not apply:
+
+- The key is wrong. The endpoint then gets its short id, and the deploy fails with
+  one of the errors above. Correct the key.
+- CDK Blocks no longer creates that endpoint, for example because you removed the
+  last block that needs it. CloudFormation deletes the endpoint on this deploy.
+  Remove the entry.
+
+Keep the other entries for as long as the stack exists. Without them the ids
+change again, and the deploy fails in the same way.
+
+The endpoint security group and its rules keep their ids. If your app adds its own
+constructs inside an endpoint construct, their ids contain the endpoint's id and
+change too. CloudFormation then replaces those resources, unless you override
+their ids in the same way.
 
 ### Database in a VPC
 
@@ -187,15 +389,6 @@ interface BlocksVpcOptions {
    * @default true
    */
   provisionEndpoints?: boolean;
-
-  /**
-   * Derive the endpoint logical ids from each service's short name, so they
-   * change only when the set of endpoints changes. Recommended for new apps;
-   * leave it off on a stack that already has Blocks-provisioned endpoints
-   * (see "Stable Endpoint IDs").
-   * @default false
-   */
-  stableEndpointIds?: boolean;
 }
 ```
 

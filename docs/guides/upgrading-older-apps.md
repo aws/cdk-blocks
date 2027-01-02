@@ -8,12 +8,14 @@ Find your app's shape below and apply the edits. Every other file is unchanged.
 |---|---|
 | 0.1.0 to 0.1.19 | `BlocksStack.create() requires a \`defaults\` field` (older releases: `TypeError: Cannot read properties of undefined (reading 'vpc')`) |
 | 0.1.20 to 0.2.0 | `error TS2339: Property 'handler' does not exist on type 'BlocksStack'` |
-| 0.3.0 and later | Nothing to change |
+| 0.3.0 and later | Nothing to change in the template. A deployed app with a VPC: see below the table |
 | Any version before the `cdk-blocks/` rename | `Cannot find module 'aws-blocks'` |
 
 A deploy can fail with `CloudFormation cannot update a stack when a custom-named resource requires replacing` on the table of a `KVStore`. The cause is then the `KVStore` release, not the template. See [A `KVStore` from release 0.4.0 or earlier](#a-kvstore-from-release-040-or-earlier-custom-named-resource-requires-replacing).
 
 An app with a `DistributedDatabase` keeps its Aurora DSQL cluster when the block becomes a `Database`. See [A `DistributedDatabase`: keep its cluster with `Database`](#a-distributeddatabase-keep-its-cluster-with-database). An app with a `Database` of `@aws-blocks/bb-data` keeps its Aurora cluster with `LegacyDatabaseCluster`. See [A `Database` of `@aws-blocks/bb-data`](#a-database-of-aws-blocksbb-data-keep-its-cluster-with-legacydatabasecluster).
+
+A deploy of an app with a VPC can fail with `route table ... already has a route with destination-prefix-list-id ...` or `private-dns-enabled cannot be set because there is already a conflicting DNS domain ...` on an `AWS::EC2::VPCEndpoint` such as `VpcGws3...` or `VpcIflogs...`. The cause is a changed logical id of a VPC endpoint, not the template. See [An app with a VPC](#an-app-with-a-vpc-already-has-a-route-with-destination-prefix-list-id).
 
 ## Rename `aws-blocks/` to `cdk-blocks/`
 
@@ -120,6 +122,12 @@ Keep the old table with `LegacyKVStore`, and migrate its items to a `KVStore` wi
 3. When the data is in the new store, remove the `LegacyKVStore` line and any read of the old store, and deploy. The old table leaves the stack. A table with a removal policy of `destroy` is deleted. A retained table, which is the default of the production preset, stays in your account until you delete it.
 
 `LegacyKVStore` is deprecated and frozen. It exists only for this upgrade, it has the methods of release 0.4.0, and it gets no new features. Use `KVStore` for anything new. The [`KVStore` README](../../packages/bb-kv-store/README.md#upgrade-from-release-040-or-earlier) has the options to keep and what to know before you start. For example, the table name changes with the id.
+
+## An app with a VPC: `already has a route with destination-prefix-list-id`
+
+This section is for a stack that is already deployed and has VPC endpoints that CDK Blocks created. That is an app that sets `defaults.vpc`, or one where a block or a container compute made CDK Blocks create a VPC. In earlier releases, the logical ids of these endpoints contained a number that changes between synths. Now they are fixed, such as `VpcGws34BFD4ACE`. Without the step below, every deploy of the stack fails, because CloudFormation creates the new endpoint while the old one still exists.
+
+Before you deploy, list the ids of the deployed endpoints and give them back to the endpoints in `cdk-blocks/index.cdk.ts`. Follow [Keep the Endpoint IDs of a Deployed Stack](../../packages/blocks/VPC.md#keep-the-endpoint-ids-of-a-deployed-stack) in `VPC.md`. It also covers a backend in a nested stack, such as in an Amplify Gen 2 app. A new stack needs nothing.
 
 ## A `DistributedDatabase`: keep its cluster with `Database`
 
