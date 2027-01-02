@@ -149,6 +149,7 @@ A `bedrock` model without a `modelId` and a model with an unknown `provider` fai
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `resume()` with nonempty `responses`. Empty `responses` are rejected first with `InterruptRequired`.
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `stream()` with a `conversationId` that isn't 1 to 256 characters of lowercase letters, digits, `-` and `_`. That mode uses the `conversationId` itself as the session id, and those are the characters and the length a session id may have on AWS. Checked before the turn is dispatched, locally and on AWS alike.
 - `stream()`, `resume()` or `getChannel()` is called with a `userId` that can't be encoded into a channel key (an unpaired surrogate), or with a `channelId` and `userId` that don't form a valid Realtime channel name (an empty, `.` or `..` segment, or a leading or trailing `/`).
+- `stream()`, `resume()` or `getChannel()` is called with a `channelId` whose Realtime channel path is over Realtime's limit of 1,024 UTF-8 bytes. The path is the agent's Realtime id, `/chunks/`, `u/<encoded userId>/` (with persistence, or `sessionScope: 'user'`) and the `channelId`, so keep a caller-chosen `channelId` well under 1,024 bytes. Checked before anything is saved or the turn is dispatched, locally and on AWS alike.
 - `chat.subscribe()` of `createChat` is called without a `channelId` before a conversation exists.
 
 ### Turns without an acknowledgement

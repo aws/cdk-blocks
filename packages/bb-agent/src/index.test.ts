@@ -1739,6 +1739,53 @@ describe('conversation ownership on write paths', () => {
 		assert.ok(!history.some(m => m.role === 'approval'), 'no approval may be persisted for a resume that is rejected');
 	});
 
+	// Realtime refuses a channel path over 1,024 bytes (`<realtime id>/chunks/u/<userId>/<channelId>`)
+	// on every publish. The turn used to be dispatched anyway: it saved the user row, called the
+	// model, and then failed its first publish, so a subscriber got nothing.
+	let dispatched = 0;
+	class CountingLocalAgent extends Agent {
+		protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+			dispatched++;
+			await this.invokeTurn(payload);
+		}
+	}
+	class CountingDeployedAgent extends AwsAgent {
+		protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+			dispatched++;
+			await this.invokeTurn(payload);
+		}
+	}
+	const byteLimitConfig = { systemPrompt: 'test', model: { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } } };
+	for (const [label, create] of [
+		['local', (scope: Scope) => new CountingLocalAgent(scope, 'own', byteLimitConfig)],
+		['deployed', (scope: Scope) => new CountingDeployedAgent(scope, 'own', byteLimitConfig)],
+	] as const) {
+		test(`stream(), resume() and getChannel() reject a channel path over Realtime's 1,024 bytes before dispatching (${label})`, async () => {
+			dispatched = 0;
+			const agent = create(new Scope(`test-own-channel-bytes-${label}`));
+			// Test plumbing: the Realtime path the agent publishes on starts with its private Realtime's id.
+			const prefix = `${(agent as unknown as { rt: { fullId: string } }).rt.fullId}/chunks/u/${ownerId}/`;
+			const fits = 'c'.repeat(1024 - Buffer.byteLength(prefix));
+			const tooLong = `${fits}c`;
+			// Multi-byte: 'é' is 2 bytes in UTF-8, so this is one byte over with fewer characters.
+			const tooLongBytes = `${'c'.repeat(1024 - Buffer.byteLength(prefix) - 1)}é`;
+			const convId = await agent.createConversationId(ownerId);
+			const isTooLong = (err: any) => isBlocksError(err, AgentErrors.InvalidUsage) && /1025 bytes, over Realtime's limit of 1024/.test(err.message);
+			for (const channelId of [tooLong, tooLongBytes]) {
+				await assert.rejects(() => agent.stream('hi', { conversationId: convId, channelId, userId: ownerId }), isTooLong, `stream ${channelId.length} chars`);
+				await assert.rejects(() => agent.resume(channelId, [{ interruptId: 'i-1', approved: true }], { conversationId: convId, userId: ownerId }), isTooLong);
+				await assert.rejects(() => agent.getChannel(channelId, { userId: ownerId }), isTooLong);
+			}
+			assert.strictEqual(dispatched, 0, 'no turn may be dispatched for a channel Realtime refuses');
+			assert.deepStrictEqual((await agent.getConversation(convId, { userId: ownerId })).map(m => m.role), [], 'nothing may be saved for a refused turn');
+			if (label === 'local') {
+				// The longest path Realtime accepts still works end to end.
+				const done = await (await agent.stream('hi', { conversationId: convId, channelId: fits, userId: ownerId })).complete();
+				assert.strictEqual(done.type, 'done');
+			}
+		});
+	}
+
 	test('getChannel() without a userId throws InvalidUsage when persistence is enabled', async () => {
 		const { agent } = approvalAgent('test-own-channel-nouser');
 		await assert.rejects(
