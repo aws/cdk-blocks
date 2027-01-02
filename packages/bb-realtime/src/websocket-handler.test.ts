@@ -910,3 +910,163 @@ describe('WebSocket handler: a reply to a connection that is gone', () => {
 		}
 	});
 });
+
+describe('Realtime (AWS runtime): publish fan-out', () => {
+	type Key = { connectionId: string; channel: string };
+	const gone = () => new GoneException({ message: 'Gone', $metadata: { httpStatusCode: 410 } });
+
+	/** Subscribes `count` connections to `channels`, straight in the handler's table; returns their ids in index order. */
+	async function subscribers(count: number, ...channels: string[]): Promise<string[]> {
+		const { connectionId, descriptor } = await connected(channels[0]);
+		await wsHandler()(messageEvent(connectionId, { action: 'subscribe', channel: descriptor.channel, token: descriptor.token }));
+		const store = await handlerConnections();
+		const record = await store.get({ connectionId, channel: descriptor.channel });
+		assert.ok(record);
+		await wsHandler()({ requestContext: { eventType: 'DISCONNECT', connectionId, domainName: DOMAIN, stage: STAGE } });
+		const prefix = newConnectionId();
+		const ids = Array.from({ length: count }, (_, i) => `${prefix}-${String(i).padStart(5, '0')}`);
+		await store.putBatch(ids.flatMap(id => ['__connection__', ...channels.map(c => `${rt.fullId}/chat/${c}`)].map(channel => {
+			const { connectionId: _id, channel: _channel, ...value } = record;
+			return { key: { connectionId: id, channel }, value };
+		})));
+		posted.length = 0;
+		return ids;
+	}
+
+	/** Runs `fn` with every post answered by `answer`. */
+	async function withPosts(answer: (post: Posted) => Promise<unknown>, fn: () => Promise<void>): Promise<void> {
+		const stubbedSend = ApiGatewayManagementApiClient.prototype.send;
+		ApiGatewayManagementApiClient.prototype.send = (async (command: { input: Posted }) => {
+			posted.push(command.input);
+			return answer(command.input);
+		}) as typeof originalSend;
+		try {
+			await fn();
+		} finally {
+			ApiGatewayManagementApiClient.prototype.send = stubbedSend;
+		}
+	}
+
+	/** Runs `fn` with the lookup of one connection's records replaced by `lookup`, and every batch delete recorded. */
+	async function withCleanup(
+		lookup: (connectionId: string, original: () => AsyncIterable<IndexEntry>) => AsyncIterable<IndexEntry>,
+		fn: (deletes: Key[][]) => Promise<void>,
+	): Promise<void> {
+		const deletes: Key[][] = [];
+		const { query, deleteBatch } = KVStore.prototype;
+		KVStore.prototype.query = function (this: unknown, options: { index?: string; where: { connectionId?: { equals: string } } }) {
+			const original = () => (query as unknown as QueryFn).call(this, options);
+			return options.index === 'channel-index' ? original() : lookup(String(options.where.connectionId?.equals), original);
+		} as unknown as typeof query;
+		KVStore.prototype.deleteBatch = function (this: unknown, keys: Key[]) {
+			deletes.push([...keys]);
+			return (deleteBatch as unknown as (keys: Key[]) => Promise<void>).call(this, keys);
+		} as unknown as typeof deleteBatch;
+		try {
+			await fn(deletes);
+		} finally {
+			Object.assign(KVStore.prototype, { query, deleteBatch });
+		}
+	}
+
+	it('starts a bounded number of posts, then more as they end, in the order of the index', async () => {
+		const ids = await subscribers(1000, 'fan-window');
+		const waiting: Array<() => void> = [];
+		await withPosts(() => new Promise<void>(resolve => { waiting.push(resolve); }), async () => {
+			let resolved = false;
+			const publishing = rt.publish('chat', 'fan-window', { n: 1 }).then(() => { resolved = true; });
+			while (posted.length === 0) await delay(1);
+			await delay(0);
+			const started = posted.length;
+			assert.ok(started >= 50 && started < ids.length / 2, `${started} posts started`);
+			while (waiting.length > 0) {
+				assert.strictEqual(resolved, false, 'publish() waits for every post');
+				assert.ok(waiting.length <= started, `${waiting.length} posts under way`);
+				// The first post ends last: one slow subscriber must not hold up the others.
+				if (waiting.length === 1) assert.strictEqual(posted.length, ids.length, 'every other post started and ended before the first one ended');
+				waiting.splice(waiting.length > 1 ? 1 : 0, 1)[0]();
+				await delay(0);
+			}
+			await publishing;
+		});
+		assert.deepStrictEqual(posted.map(p => p.ConnectionId), ids);
+	});
+
+	it('reaches every live subscriber when more deliveries fail than it has under way', async () => {
+		const ids = await subscribers(600, 'fan-failing');
+		const failing = new Set(ids.slice(0, 500));
+		await withPosts(async ({ ConnectionId }) => {
+			if (failing.has(ConnectionId)) throw new Error('Rate exceeded');
+		}, async () => {
+			const warnings = await capturingWarnings(() => rt.publish('chat', 'fan-failing', { n: 1 }));
+			assert.strictEqual(warnings.length, failing.size);
+		});
+		assert.deepStrictEqual(posted.map(p => p.ConnectionId), ids);
+	});
+
+	it('deletes every record of the gone connections, for other channels too, in shared batches', async () => {
+		const ids = await subscribers(60, 'fan-gone', 'fan-gone-other');
+		const live = new Set(ids.filter((_, i) => i % 3 === 0));
+		await withPosts(async ({ ConnectionId }) => { if (!live.has(ConnectionId)) throw gone(); }, () =>
+			withCleanup((_id, original) => original(), async (deletes) => {
+				await rt.publish('chat', 'fan-gone', { n: 1 });
+				assert.ok(deletes.every(keys => keys.length <= 25), 'each batch is one DynamoDB request');
+				assert.ok(deletes.length <= 10, `${deletes.length} batches for 40 connections with 3 records each`);
+			}));
+		const store = await handlerConnections();
+		for (const id of ids) {
+			const left = await Array.fromAsync(store.query({ where: { connectionId: { equals: id } } }));
+			assert.strictEqual(left.length, live.has(id) ? 3 : 0, id);
+		}
+	});
+
+	it('posts to live connections while a cleanup is slow, and waits for the cleanup', async () => {
+		const ids = await subscribers(600, 'fan-slow-cleanup');
+		const live = ids.at(-1);
+		let release = () => {};
+		const released = new Promise<void>(resolve => { release = resolve; });
+		await withPosts(async ({ ConnectionId }) => { if (ConnectionId !== live) throw gone(); }, () =>
+			withCleanup((_id, original) => (async function* () { await released; yield* original(); })(), async (deletes) => {
+				let resolved = false;
+				const publishing = rt.publish('chat', 'fan-slow-cleanup', { n: 1 }).then(() => { resolved = true; });
+				while (!posted.some(p => p.ConnectionId === live)) await delay(1);
+				await delay(0);
+				assert.strictEqual(resolved, false);
+				release();
+				await publishing;
+				assert.strictEqual(deletes.flat().length, 2 * (ids.length - 1));
+			}));
+	});
+
+	it('cleans up the other gone connections when the lookup of one fails, and still resolves', async () => {
+		const ids = await subscribers(5, 'fan-lookup-fails');
+		await withPosts(async () => { throw gone(); }, () =>
+			// The failing lookup is the last to end, so it is the one that must write what the others found.
+			withCleanup((id, original) => (async function* () {
+				if (id !== ids[2]) return yield* original();
+				await delay(20);
+				throw new Error('throttled');
+			})(), async (deletes) => {
+				await rt.publish('chat', 'fan-lookup-fails', { n: 1 });
+				assert.deepStrictEqual([...new Set(deletes.flat().map(k => k.connectionId))].sort(), ids.filter(id => id !== ids[2]));
+			}));
+	});
+
+	it('still resolves when a shared delete fails, and deletes the records of the other batches', async () => {
+		const ids = await subscribers(40, 'fan-delete-fails');
+		await withPosts(async () => { throw gone(); }, () =>
+			withCleanup((_id, original) => original(), async (deletes) => {
+				const recorded = KVStore.prototype.deleteBatch as unknown as (keys: Key[]) => Promise<void>;
+				const failed: Key[] = [];
+				// withCleanup() restores the prototype.
+				KVStore.prototype.deleteBatch = async function (this: unknown, keys: Key[]) {
+					if (failed.length > 0) return recorded.call(this, keys);
+					failed.push(...keys);
+					throw new Error('throttled');
+				} as unknown as typeof KVStore.prototype.deleteBatch;
+				await rt.publish('chat', 'fan-delete-fails', { n: 1 });
+				assert.ok(failed.length > 0 && failed.length <= 25, `${failed.length} records in the failed batch`);
+				assert.strictEqual(deletes.flat().length, 2 * ids.length - failed.length);
+			}));
+	});
+});
