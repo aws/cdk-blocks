@@ -3774,7 +3774,7 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 	 * | valid, signed in within `session.freshAgeSeconds` | returns the user | returns the user |
 	 * | valid, signed in longer ago than `session.freshAgeSeconds` | returns the user | throws 401 `ReauthenticationRequired` (session kept) |
 	 * | valid, but the user was disabled or deleted upstream **after** the access token was issued | returns the user — not detected until the next refresh (below) | as the two rows above |
-	 * | needs a refresh (access token expired) and the identity service **rejects** it: user disabled or deleted, refresh token revoked or expired | throws 401 `NotAuthenticated`; the session is deleted and the cookie cleared | same |
+	 * | needs a refresh (access token expired) and the identity service **rejects** it: user disabled or deleted, refresh token revoked or expired | throws 401 `NotAuthenticated`; the session is ended, and the cookie is cleared on the first request more than 60 seconds later | same |
 	 * | needs a refresh and the refresh fails **transiently** (throttling, a Cognito 5xx, a network error) | throws the mapped, typically retriable error (e.g. 500 `InternalError`); the session and cookie are kept | same |
 	 *
 	 * A disabled or deleted user is detected **only when the session next

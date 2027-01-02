@@ -559,7 +559,7 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	 * | valid, signed in within `session.freshAgeSeconds` | returns the user | returns the user |
 	 * | valid, signed in longer ago than `session.freshAgeSeconds` | returns the user | throws 401 `ReauthenticationRequired` (session kept) |
 	 * | valid, but the user was disabled or deleted upstream **after** the access token was issued | returns the user — not detected until the next refresh (below) | as the two rows above |
-	 * | needs a refresh (access token expired) and the identity service **rejects** it: user disabled or deleted, refresh token revoked or expired | throws 401 `NotAuthenticated`; the session is deleted and the cookie cleared | same |
+	 * | needs a refresh (access token expired) and the identity service **rejects** it: user disabled or deleted, refresh token revoked or expired | throws 401 `NotAuthenticated`; the session is ended, and the cookie is cleared on the first request more than 60 seconds later | same |
 	 * | needs a refresh and the refresh fails **transiently** (throttling, a Cognito 5xx, a network error) | throws the mapped, typically retriable error (e.g. 500 `InternalError`); the session and cookie are kept | same |
 	 *
 	 * "Unreadable" covers a tampered cookie, one signed with another secret, an
@@ -2261,7 +2261,8 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	 *   reset (`SessionStore.isRevoked`, one extra read) → `null`, the row is
 	 *   deleted and the cookie cleared;
 	 * - an expiring session (or `forceRefresh`) → refreshed through the engine
-	 *   that issued it; rejected → the row is deleted and the cookie cleared;
+	 *   that issued it; rejected → the row is replaced by a short-lived marker
+	 *   that reads as no session, and the cookie kept until the marker expires;
 	 *   refreshed → the row is replaced and the cookie re-issued (sliding expiry).
 	 *
 	 * Several requests can refresh one session at once (parallel calls when the
@@ -2270,8 +2271,9 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	 * conditional on the row this request read, so the outcome doesn't depend on
 	 * which request lands last ({@link AuthBase.sessionAfterLostWrite}): a
 	 * refresh that finishes after sign-out never restores the session, and a
-	 * request whose refresh was rejected never deletes the session another
-	 * request has just refreshed.
+	 * request whose refresh was rejected never ends the session another request
+	 * refreshed, even when the rejection is written first: the successful
+	 * request writes over its marker (`SessionStore.restoreRefreshRejected`).
 	 *
 	 * Throws only for infrastructure failures (store, secret) or a transient
 	 * refresh failure — never for anything the client sent.
@@ -2285,6 +2287,9 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 			return null;
 		}
 		const read = await this.sessions.read(sessionId);
+		// A rejected-refresh marker keeps the cookie: a concurrent refresh may still restore the session, and
+		// `signOut` needs the cookie to end it.
+		if (read === 'refreshRejected') return null;
 		if (!read) {
 			clearSessionCookie(context, this.fullId, this.cookieMode);
 			return null;
@@ -2332,17 +2337,17 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		}
 		if (!refreshed) {
 			// Rejected: end the session, unless a concurrent request replaced it first.
-			if (await this.sessions.deleteIfUnchanged(sessionId, row)) {
-				clearSessionCookie(context, this.fullId, this.cookieMode);
-				return null;
-			}
+			if (await this.sessions.markRefreshRejected(sessionId, row, record)) return null;
 			return this.sessionAfterLostWrite(context, sessionId);
 		}
 		// Keep the sign-in time across the refresh, so a later reset still ends the session.
 		if (!('kind' in refreshed) && !('kind' in record) && record.issuedAt !== undefined) {
 			refreshed = { ...refreshed, issuedAt: record.issuedAt };
 		}
-		if (!(await this.sessions.replaceIfUnchanged(sessionId, row, refreshed))) {
+		if (
+			!(await this.sessions.replaceIfUnchanged(sessionId, row, refreshed)) &&
+			!(await this.sessions.restoreRefreshRejected(sessionId, row, refreshed))
+		) {
 			return this.sessionAfterLostWrite(context, sessionId);
 		}
 		setSessionCookie(
@@ -2359,17 +2364,19 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	 * This request's conditional refresh write lost: the session changed after
 	 * it was read. Serve the session a concurrent refresh wrote if it is still
 	 * live. If the session was deleted (`signOut`, revoke), clear the cookie — it
-	 * stays signed out. Anything else leaves the session alone and answers this
-	 * request as unauthenticated.
+	 * stays signed out. Anything else, a rejected-refresh marker included,
+	 * leaves the session and the cookie alone and answers this request as
+	 * unauthenticated.
 	 */
 	private async sessionAfterLostWrite(context: BlocksContext, sessionId: string): Promise<ResolvedSession | null> {
-		const current = await this.sessions.lookup(sessionId);
+		const current = await this.sessions.read(sessionId);
+		if (current === 'refreshRejected') return null;
 		if (!current) {
 			clearSessionCookie(context, this.fullId, this.cookieMode);
 			return null;
 		}
-		const identity = identityOf(current);
-		return identity.expiresAt > Date.now() ? { sessionId, record: current, identity } : null;
+		const identity = identityOf(current.record);
+		return identity.expiresAt > Date.now() ? { sessionId, record: current.record, identity } : null;
 	}
 
 	/** Refresh through the engine that issued the session. `null` = signed out. */

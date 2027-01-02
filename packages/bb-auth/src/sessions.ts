@@ -36,6 +36,11 @@
  * - Every write stamps the row with a DynamoDB TTL of `now + session ttl`
  *   (default 30 days), recomputed per write so a refresh
  *   slides it forward — the same semantics as `AuthCognito`'s `SessionStore`.
+ * - A session whose refresh was rejected is replaced by a marker,
+ *   `{ refreshRejected: { username?, attributes? }, version }`, that parses as
+ *   no session and expires after {@link REJECTED_REFRESH_TTL_SECONDS}
+ *   ({@link SessionStore.markRefreshRejected}). It holds no token: an expired
+ *   item stays in DynamoDB until its asynchronous TTL deletion.
  *
  * Anything else in the table — an `AuthOIDC` row (`{ userId, refreshToken,
  * expiresAt, claims, state }`), a row whose ID token does not decode, garbage —
@@ -57,6 +62,13 @@ import type { JWT } from './types.js';
 
 /** The default session lifetime: 30 days (`AuthCognito`'s was 400). */
 export const DEFAULT_SESSION_TTL_SECONDS = 30 * 86400;
+
+/**
+ * How long the marker a rejected refresh leaves stays readable. It must
+ * outlast any refresh that another request still has in flight for the same
+ * row: one that finishes later finds no marker and loses to the rejection.
+ */
+const REJECTED_REFRESH_TTL_SECONDS = 60;
 
 /**
  * A pool session row — **byte-compatible with `AuthCognito`'s `SessionRecord`**.
@@ -438,9 +450,9 @@ export function rawToJwt(raw: string): JWT {
 }
 
 /**
- * A stored row: the fields of a session record plus the store's `version`, or
- * a reset marker (`{ revokedBefore }`). `KVStore` stores each field as one
- * attribute.
+ * A stored row: the fields of a session record plus the store's `version`, a
+ * rejected-refresh marker (`{ refreshRejected, version }`), or a reset marker
+ * (`{ revokedBefore }`). `KVStore` stores each field as one attribute.
  */
 type SessionRow = Record<string, unknown>;
 
@@ -452,6 +464,40 @@ function versionOf(row: unknown): number | undefined {
 	if (typeof row !== 'object' || row === null) return undefined;
 	const version: unknown = Reflect.get(row, 'version');
 	return typeof version === 'number' && Number.isInteger(version) ? version : undefined;
+}
+
+/**
+ * What a rejected-refresh marker keeps of the session it ended: for a pool
+ * session, the names `deleteByUsername` matches it by; nothing for a direct one.
+ */
+interface RejectedRefresh {
+	username?: string;
+	attributes?: Record<string, unknown>;
+}
+
+/** The claims a pool session can be signed in with ({@link signsInWithAttribute}). */
+const SIGN_IN_CLAIMS = ['email', 'email_verified', 'phone_number', 'phone_number_verified'];
+
+function rejectedRefreshOf(record: SessionRecord): RejectedRefresh {
+	if ('kind' in record) return {};
+	const claims = decodeJwtPayload(record.idToken) ?? {};
+	return {
+		username: identityOf(record).username,
+		attributes: Object.fromEntries(SIGN_IN_CLAIMS.filter((k) => k in claims).map((k) => [k, claims[k]])),
+	};
+}
+
+/** The contents of a rejected-refresh marker, or `null` for any other row. */
+function rejectedRefreshIn(row: unknown): RejectedRefresh | null {
+	if (typeof row !== 'object' || row === null) return null;
+	const marker: unknown = Reflect.get(row, 'refreshRejected');
+	if (typeof marker !== 'object' || marker === null || Array.isArray(marker)) return null;
+	const username: unknown = Reflect.get(marker, 'username');
+	const attributes: unknown = Reflect.get(marker, 'attributes');
+	return {
+		...(typeof username === 'string' ? { username } : {}),
+		...(typeof attributes === 'object' && attributes !== null ? { attributes: { ...attributes } } : {}),
+	};
 }
 
 /**
@@ -513,13 +559,16 @@ export class SessionStore {
 
 	/**
 	 * The session together with the row exactly as stored, for a write that is
-	 * conditional on it ({@link replaceIfUnchanged}, {@link deleteIfUnchanged}).
-	 * `null` where {@link lookup} returns `null`.
+	 * conditional on it ({@link replaceIfUnchanged}, {@link markRefreshRejected}).
+	 * `'refreshRejected'` for a rejected-refresh marker, which a concurrent
+	 * refresh can still replace ({@link restoreRefreshRejected}); `null` for
+	 * anything else {@link lookup} returns `null` for.
 	 */
-	async read(sessionId: string): Promise<{ record: SessionRecord; row: unknown } | null> {
+	async read(sessionId: string): Promise<{ record: SessionRecord; row: unknown } | 'refreshRejected' | null> {
 		const row = await this.kv.get(sessionId);
 		const record = parseSessionRecord(row);
-		return record ? { record, row } : null;
+		if (record) return { record, row };
+		return rejectedRefreshIn(row) ? 'refreshRejected' : null;
 	}
 
 	/**
@@ -534,30 +583,57 @@ export class SessionStore {
 	 * the version after it ({@link unchangedSince}).
 	 */
 	async replaceIfUnchanged(sessionId: string, row: unknown, next: SessionRecord): Promise<boolean> {
-		try {
-			await this.kv.put(
-				sessionId,
-				{ ...next, version: (versionOf(row) ?? 0) + 1 },
-				{ ...this.writeOptions(), ...unchangedSince(row) },
-			);
-			return true;
-		} catch (e) {
-			if (isBlocksError(e, KVStoreErrors.ConditionalCheckFailed)) return false;
-			throw e;
-		}
+		return this.putIfUnchanged(sessionId, row, next, this.writeOptions());
 	}
 
 	/**
-	 * Delete a session only if it still holds `row` — the row the caller read
-	 * with {@link read}. Returns `true` when it was deleted; `false` (nothing
-	 * deleted) when it was already deleted or was replaced since `row` was read
-	 * (for example by a concurrent refresh), so a decision made on stale data
-	 * never removes a newer session. The comparison is on the row's `version`
-	 * alone ({@link unchangedSince}).
+	 * End a session whose refresh was rejected, only if it still holds `row` —
+	 * the row the caller read with {@link read}. The row is replaced by a marker
+	 * that parses as no session and expires after
+	 * {@link REJECTED_REFRESH_TTL_SECONDS}, instead of being deleted, so that a
+	 * concurrent request whose refresh of the same `row` succeeded can still
+	 * write its tokens ({@link restoreRefreshRejected}). Returns `false` (nothing
+	 * written) when the session was deleted or replaced since `row` was read.
 	 */
-	async deleteIfUnchanged(sessionId: string, row: unknown): Promise<boolean> {
+	async markRefreshRejected(sessionId: string, row: unknown, record: SessionRecord): Promise<boolean> {
+		return this.putIfUnchanged(
+			sessionId,
+			row,
+			{ refreshRejected: rejectedRefreshOf(record) },
+			{ ttlSeconds: REJECTED_REFRESH_TTL_SECONDS },
+		);
+	}
+
+	/**
+	 * Write `next`, the result of a successful refresh of `row`, over the marker
+	 * that a rejected refresh of the same `row` left ({@link markRefreshRejected}):
+	 * a successful refresh outranks a rejected one, whichever wrote first.
+	 * Returns `false` (nothing written) when the session holds anything else: a
+	 * sign-out or revoke deleted the marker, it expired, or a later write
+	 * replaced it.
+	 */
+	async restoreRefreshRejected(sessionId: string, row: unknown, next: SessionRecord): Promise<boolean> {
+		const current = await this.kv.get(sessionId);
+		if (rejectedRefreshIn(current) === null || versionOf(current) !== (versionOf(row) ?? 0) + 1) return false;
+		return this.putIfUnchanged(sessionId, current, next, this.writeOptions());
+	}
+
+	/**
+	 * Write `value` with the version after `row`'s, only if the session still
+	 * holds `row`; `false` (nothing written) when it does not.
+	 */
+	private async putIfUnchanged(
+		sessionId: string,
+		row: unknown,
+		value: SessionRecord | { refreshRejected: RejectedRefresh },
+		ttl: { ttlSeconds: number } | undefined,
+	): Promise<boolean> {
 		try {
-			await this.kv.delete(sessionId, unchangedSince(row));
+			await this.kv.put(
+				sessionId,
+				{ ...value, version: (versionOf(row) ?? 0) + 1 },
+				{ ...ttl, ...unchangedSince(row) },
+			);
 			return true;
 		} catch (e) {
 			if (isBlocksError(e, KVStoreErrors.ConditionalCheckFailed)) return false;
@@ -602,12 +678,13 @@ export class SessionStore {
 
 	/**
 	 * Delete every **pool** session of `username` (rows `AuthCognito` wrote
-	 * included); returns how many. Scans the whole table, so it backs only the
-	 * privileged `auth.admin.revokeUserSessions` — never a request path. Direct
-	 * (federated) rows and rows `Auth` cannot read are left alone. The rows are
-	 * deleted with one batch call; on AWS it throws `BatchIncompleteException`
-	 * when DynamoDB still has entries unprocessed after its retries, and the
-	 * caller can revoke again.
+	 * included, and the markers of its rejected refreshes, so that no concurrent
+	 * refresh can restore one); returns how many. Scans the whole table, so it
+	 * backs only the privileged `auth.admin.revokeUserSessions` — never a request
+	 * path. Direct (federated) rows and rows `Auth` cannot read are left alone.
+	 * The rows are deleted with one batch call; on AWS it throws
+	 * `BatchIncompleteException` when DynamoDB still has entries unprocessed
+	 * after its retries, and the caller can revoke again.
 	 *
 	 * With `signInMode`, `username` may also be a sign-in email / phone, as
 	 * Cognito accepts it in `AdminUserGlobalSignOut`: on an email / phone-only
@@ -620,6 +697,15 @@ export class SessionStore {
 		const rows = await Array.fromAsync(this.kv.scan({ includeExpired: true }));
 		const ids = rows
 			.filter(({ value }) => {
+				const marker = rejectedRefreshIn(value);
+				if (marker) {
+					if (marker.username === undefined) return false;
+					if (sameSignInName(marker.username, username, caseSensitive)) return true;
+					return (
+						signInMode !== undefined &&
+						signsInWithAttribute(signInMode, marker.attributes ?? {}, username, caseSensitive)
+					);
+				}
 				const record = parseSessionRecord(value);
 				if (record === null || 'kind' in record) return false;
 				if (sameSignInName(identityOf(record).username, username, caseSensitive)) return true;
