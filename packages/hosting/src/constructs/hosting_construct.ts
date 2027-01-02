@@ -89,7 +89,12 @@ import { resolveHandlerModule } from './handler_module.js';
 import { forwardedHeadersTrustFor, withoutForwardedClientAddress } from './forwarded_headers.js';
 import { apiGatewayDoor } from './apigw_door.js';
 import { registerUploads } from './cf_helpers.js';
-import { ALB_LAMBDA_RESPONSE_LIMIT, LAMBDA_SYNC_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
+import {
+  ALB_LAMBDA_RESPONSE_LIMIT,
+  LAMBDA_SYNC_RESPONSE_LIMIT,
+  warnBodySizeLimitAboveLambda,
+  warnOversizedProxyAssets,
+} from './proxy_limits.js';
 import { cloudFrontDoor } from './cloudfront_door.js';
 import { buildFrontDoor } from './custom_door.js';
 import { buildDoorInput } from './door_input.js';
@@ -1131,6 +1136,10 @@ export class HostingConstruct extends Construct {
         });
         this.computeWebFunctions.set(name, webFunction);
         continue;
+      }
+
+      if (resource.bodySizeLimit !== undefined) {
+        warnBodySizeLimitAboveLambda(this, resource.bodySizeLimit, resolved.kind === 'alb');
       }
 
       // The SSR cache guard goes in front of the server first, so a door shim

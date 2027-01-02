@@ -40,9 +40,13 @@ new HostingConstruct(stack, 'Hosting', { manifest });
 |---|---|---|
 | `nextjsAdapter` | `{ projectDir, configPath?, skipBuild? }` | A Next.js app, built with OpenNext. `configPath` is a custom `open-next.config.ts`, relative to `projectDir`. |
 | `nuxtAdapter`, `nitroAdapter` | `{ projectDir, preset?, buildCommand?, skipBuild? }` | A Nuxt app, or another Nitro app. `preset` overrides the Nitro preset. |
-| `astroAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | An Astro app. `bodySizeLimit` is the largest request body in bytes (default 20 MB). |
+| `astroAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | An Astro app. `bodySizeLimit` is the largest request body, in bytes, that the app's server accepts (default 20 MB; no effect on Astro 5, whose `@astrojs/node` has no such limit); the compute [can receive less](#request-body-size). |
 | `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 app (see [SvelteKit: the supported version](#sveltekit-the-supported-version)). `bodySizeLimit` as for Astro. |
 | `spaAdapter` | `projectDir, { buildOutputDir?, spaFallback? }` | An already built single-page app in `dist/`, `build/` or `out/`. `spaFallback: false` declares a multi-page static site. |
+
+On a Lambda function (`compute.type: 'lambda'`), a binary request body above
+about 4.4 MiB gets a 413 whatever `bodySizeLimit` says: Lambda limits the
+request to 6 MB, and the body is base64-encoded in it.
 
 `skipBuild: true` reuses an existing build output.
 
@@ -644,8 +648,10 @@ from a file bucket. The same limits bind everything else these doors carry:
   for server-rendered pages and API calls alike. The API forwarder returns text
   as UTF-8 (no base64 inflation) and times out after 30 seconds.
 - API Gateway: a request body somewhat under 6 MB (Lambda's invoke payload limit,
-  below API Gateway's 10 MB, binds for a Lambda behind it), a 6 MB Lambda
-  response, and a 29-second integration timeout.
+  below API Gateway's 10 MB, binds for a Lambda behind it), or about 4.4 MiB
+  when it is base64-encoded in that payload (see
+  [Request body size](#request-body-size)), a 6 MB Lambda response, and a
+  29-second integration timeout.
 
 **ALB listener rules.** Consecutive paths bound for the same target share a
 rule: up to five path values (four alongside the stacked router's header
@@ -1307,6 +1313,30 @@ new HostingConstruct(stack, 'Hosting', {
 
     Synth reminds you to include the removal in a policy of your own, because
     Hosting can't inspect or extend it.
+
+### Request body size
+
+The largest request body the SSR server can receive depends on the compute and
+the door. `bodySizeLimit` of the Astro and SvelteKit adapters is a second limit,
+applied by the app's own server: it can lower the first one but not raise it.
+
+| Compute | Door | Largest request body |
+|---|---|---|
+| `'lambda'` | CloudFront, or `apiGateway` with `api: 'rest'` | About 4.4 MiB. Lambda limits the request to 6 MB, and these REST APIs base64-encode every body in it, text included. |
+| `'lambda'` | `apiGateway` (HTTP API) | The same 6 MB, so about 4.4 MiB for a body that is base64-encoded in it, such as a file. |
+| `'lambda'` | ALB, and the stacked door | 1 MB, the load balancer's limit for a Lambda target. |
+| `'web-function'` | CloudFront | `bodySizeLimit`, where the framework applies it. With the default of 20 MB a 19.9 MiB body to a SvelteKit app passed; larger limits were not tested. |
+
+AWS refuses a larger body before the app sees it; behind CloudFront the client
+gets a 413. Synth warns when an app on Lambda sets `bodySizeLimit` above what
+its door can pass on (`@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda`). The
+default gives no warning.
+
+For larger uploads, let the browser send the file straight to S3 with a
+presigned URL. In a CDK Blocks app, return `createUploadHandle()` of a
+[`FileBucket`](../bb-file-bucket/README.md) from an API method and call
+`upload(file)` on it in the browser. The bucket needs a `corsRules` entry for
+the app's origin.
 
 ### Reserved concurrency
 

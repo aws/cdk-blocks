@@ -313,6 +313,13 @@ export type ComputeResource = {
 
   /** Optional provisioned concurrency for cold-start elimination */
   provisionedConcurrency?: number;
+
+  /**
+   * Largest request body, in bytes, that the app configured its server to
+   * accept; `Infinity` for no limit. Leave it out when the app set no limit:
+   * `HostingConstruct` warns when it is more than the compute can receive.
+   */
+  bodySizeLimit?: number;
 };
 
 export type RouteBehavior = {

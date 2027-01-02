@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The response-size limit of the regional doors' Lambda asset proxies.
+ * The size limits of a Lambda function behind a door: the request bodies of
+ * the server (see {@link warnBodySizeLimitAboveLambda}), and the responses of
+ * the regional doors' asset proxies.
  *
  * The ALB and API Gateway doors serve static files through an asset-proxy
  * Lambda that returns the whole file, base64-encoded, in its JSON response.
@@ -51,6 +53,36 @@ const base64Size = (bytes: number): number => 4 * Math.ceil(bytes / 3);
 export const maxRangeBytes = (limitBytes: number): number => {
   const fits = Math.floor((limitBytes - ENVELOPE_BYTES) / 4) * 3;
   return Math.max(64 * 1024, Math.floor(fits / (64 * 1024)) * 64 * 1024);
+};
+
+/**
+ * Warn at synth (`@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda`) when the
+ * app configured its server to accept a larger request body than a Lambda
+ * function can receive through the door. AWS refuses such a body before
+ * the server runs.
+ *
+ * @param scope the construct to annotate.
+ * @param bodySizeLimit the limit the app set, in bytes.
+ * @param behindAlb whether an ALB invokes the function; every other door is bound by Lambda's invoke payload.
+ */
+export const warnBodySizeLimitAboveLambda = (scope: IConstruct, bodySizeLimit: number, behindAlb: boolean): void => {
+  // Lambda's 6 MB holds for the request too, and the body is base64-encoded in
+  // it, so what fits is what fits in a response.
+  const largestBody = behindAlb ? 1024 * 1024 : maxRangeBytes(LAMBDA_SYNC_RESPONSE_LIMIT);
+  if (bodySizeLimit <= largestBody) return;
+  const reason = behindAlb
+    ? 'an Application Load Balancer sends a Lambda function a request body of at most 1 MB'
+    : 'a Lambda function receives a binary request body of at most about 4.4 MiB, because Lambda limits the whole ' +
+      'request to 6 MB and the body is base64-encoded in it';
+  Annotations.of(scope).addWarningV2(
+    '@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda',
+    `bodySizeLimit is ${bodySizeLimit === Infinity ? 'unlimited' : `${bodySizeLimit} bytes`}, but ${reason}. ` +
+      'AWS refuses a larger one before the app sees it, and no setting raises that limit. ' +
+      'Send larger files from the browser straight to S3 with a presigned URL (in a CDK Blocks app: ' +
+      '`FileBucket.createUploadHandle()`), or run the server on Lambda Web Functions ' +
+      "(`compute.type: 'web-function'`, CloudFront door only), which don't have this limit. " +
+      `Otherwise set bodySizeLimit to ${largestBody} or less.`,
+  );
 };
 
 /** The file extensions the asset proxy gzips for a browser (its compressible content types). */
